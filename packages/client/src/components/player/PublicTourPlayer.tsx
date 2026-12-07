@@ -25,7 +25,6 @@ import {
   Volume2,
   VolumeX
 } from 'lucide-react';
-import confetti from 'canvas-confetti';
 import {
   TourManifest,
   StepManifest,
@@ -41,7 +40,7 @@ import {
   findElementInSnapshot,
   simulateTypingInElement
 } from '@serverless-tour/common';
-import { loadPublicTourManifest, getDOMSnapshot, createDefaultBlankSnapshot } from '../../services/demoService';
+import { loadPublicTourManifest, getDOMSnapshot, createDefaultBlankSnapshot } from '../../services/publicTourService';
 import { updatePageMetadata, resetToDefaultMetadata } from '../../utils/seo';
 
 interface LiveTargetRect {
@@ -79,13 +78,21 @@ export const PublicTourPlayer: React.FC = () => {
   const rafRef = useRef<number | null>(null);
   const cancelTypingRef = useRef<(() => void) | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const iframeCleanupRef = useRef<(() => void) | null>(null);
+  const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const keyDownHandlerRef = useRef<((e: KeyboardEvent) => void) | null>(null);
 
   // Audio state
   const [isAudioMuted, setIsAudioMuted] = useState<boolean>(false);
 
+  // Touch navigation refs
+  const touchStartXRef = useRef<number | null>(null);
+  const touchStartYRef = useRef<number | null>(null);
+
   // 1. Fetch static manifest (ZERO-DATABASE EXECUTION)
   useEffect(() => {
     if (!demoId) return;
+    let isActive = true;
 
     async function loadManifest() {
       setLoading(true);
@@ -93,26 +100,36 @@ export const PublicTourPlayer: React.FC = () => {
       try {
         const isPreview = new URLSearchParams(window.location.search).get('preview') === 'true';
         const data = await loadPublicTourManifest(demoId!, isPreview);
+        if (!isActive) return;
+
         setManifest(data);
         setCurrentStepIndex(0);
 
-        // Dynamically set page metadata: "(Walkthrough title) | NAVIGATE | Rotaract South Asia MDIO"
+        // Dynamically set page metadata & inject Schema.org HowTo rich snippet
         updatePageMetadata({
           walkthroughTitle: data.title,
           description: data.description,
           url: window.location.href,
-          ogImage: data.coverImageUrl
+          ogImage: data.coverImageUrl,
+          type: 'howto',
+          steps: data.steps?.map((s, idx) => ({
+            title: s.title,
+            description: s.description,
+            stepNumber: idx + 1
+          }))
         });
       } catch (err: any) {
+        if (!isActive) return;
         setError(err.message || 'Failed to load tour manifest');
       } finally {
-        setLoading(false);
+        if (isActive) setLoading(false);
       }
     }
 
     loadManifest();
 
     return () => {
+      isActive = false;
       resetToDefaultMetadata();
     };
   }, [demoId]);
@@ -293,20 +310,43 @@ export const PublicTourPlayer: React.FC = () => {
               modifications: allModifications
             });
 
-            // 60fps tracking engine for buttery smooth sticky positioning during scroll/resize
-            let running = true;
-            const tick = () => {
-              if (!running) return;
-              updateTargetCoordinates();
+            // Event-driven 60fps tracking engine per ADR-003:
+            // Listens to scroll and resize on iframe.contentWindow with passive handlers.
+            // 0% CPU consumption when stationary; fluid 60fps during user interaction.
+            if (iframeCleanupRef.current) {
+              iframeCleanupRef.current();
+              iframeCleanupRef.current = null;
+            }
+
+            const handleIframeScrollOrResize = () => {
               if (rafRef.current) cancelAnimationFrame(rafRef.current);
-              rafRef.current = requestAnimationFrame(tick);
+              rafRef.current = requestAnimationFrame(() => {
+                updateTargetCoordinates();
+              });
             };
-            
-            // Give iframe a moment to settle, then start the tracking loop
-            setTimeout(() => {
+
+            const iframeWin = iframeRef.current.contentWindow;
+            if (iframeWin) {
+              const onIframeKeyDown = (e: KeyboardEvent) => {
+                keyDownHandlerRef.current?.(e);
+              };
+              iframeWin.addEventListener('scroll', handleIframeScrollOrResize, { passive: true });
+              iframeWin.addEventListener('resize', handleIframeScrollOrResize, { passive: true });
+              // Re-attach after rehydration — document.open/write clears prior window listeners
+              iframeWin.addEventListener('keydown', onIframeKeyDown);
+              iframeCleanupRef.current = () => {
+                try {
+                  iframeWin.removeEventListener('scroll', handleIframeScrollOrResize);
+                  iframeWin.removeEventListener('resize', handleIframeScrollOrResize);
+                  iframeWin.removeEventListener('keydown', onIframeKeyDown);
+                } catch {}
+              };
+            }
+
+            if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
+            settleTimerRef.current = setTimeout(() => {
               scrollToTarget();
               updateTargetCoordinates();
-              rafRef.current = requestAnimationFrame(tick);
             }, 100);
 
             // Handle Simulated Input Typing if configured
@@ -332,6 +372,14 @@ export const PublicTourPlayer: React.FC = () => {
 
     return () => {
       isActive = false;
+      if (settleTimerRef.current) {
+        clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = null;
+      }
+      if (iframeCleanupRef.current) {
+        iframeCleanupRef.current();
+        iframeCleanupRef.current = null;
+      }
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       if (cancelTypingRef.current) {
         cancelTypingRef.current();
@@ -346,7 +394,7 @@ export const PublicTourPlayer: React.FC = () => {
     };
   }, [activeStep?.stepId, activeStep?.snapshotUrl, manifest?.globalDomModifications, updateTargetCoordinates]);
 
-  // 2b. Audio Narration Effect — plays per-step audio when configured
+  // 2b. Audio Narration Effect — plays per-step audio with tab visibility auto-pause
   useEffect(() => {
     if (!activeStep?.audioUrl || isCompleted) return;
 
@@ -357,12 +405,35 @@ export const PublicTourPlayer: React.FC = () => {
       // Autoplay policy blocked — user must interact first; silent fallback
     });
 
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        audio.pause();
+      } else if (!isAudioMuted && !isCompleted) {
+        audio.play().catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       audio.pause();
       audio.currentTime = 0;
       if (audioRef.current === audio) audioRef.current = null;
     };
   }, [activeStep?.stepId, activeStep?.audioUrl, isCompleted]);
+
+  // 2c. Predictive Idle Snapshot Prefetching for Upcoming Step (0ms Transition Latency)
+  useEffect(() => {
+    if (!manifest || !manifest.steps || currentStepIndex >= manifest.steps.length - 1) return;
+    const nextStep = manifest.steps[currentStepIndex + 1];
+    if (nextStep && nextStep.snapshotUrl && nextStep.snapshotUrl.startsWith('http')) {
+      const idleTimer = setTimeout(() => {
+        // Warm HTTP cache + IndexedDB via publicTourService
+        getDOMSnapshot(nextStep.snapshotUrl, manifest.demoId, nextStep.stepId).catch(() => {});
+      }, 400);
+      return () => clearTimeout(idleTimer);
+    }
+  }, [currentStepIndex, manifest]);
 
   // 3. Auto-Play Timer Hook
   useEffect(() => {
@@ -415,18 +486,21 @@ export const PublicTourPlayer: React.FC = () => {
   }, [activeStep]);
 
   // Step advancement
-  const handleNextStep = () => {
+  const handleNextStep = async () => {
     if (!manifest) return;
 
     if (currentStepIndex < manifest.steps.length - 1) {
       setCurrentStepIndex((prev) => prev + 1);
     } else {
       setIsCompleted(true);
-      confetti({
-        particleCount: 150,
-        spread: 90,
-        origin: { y: 0.5 }
-      });
+      try {
+        const confetti = (await import('canvas-confetti')).default;
+        confetti({
+          particleCount: 150,
+          spread: 90,
+          origin: { y: 0.5 }
+        });
+      } catch {}
     }
   };
 
@@ -469,7 +543,7 @@ export const PublicTourPlayer: React.FC = () => {
     }
   };
 
-  // Keyboard navigation
+  // Dual-Window Keyboard Navigation (Parent window + Sandboxed Iframe)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (isCompleted) return;
@@ -494,6 +568,9 @@ export const PublicTourPlayer: React.FC = () => {
         e.preventDefault();
         handlePrevStep();
       } else if (e.key === 'Escape' && isFullscreen) {
+        if (document.fullscreenElement) {
+          document.exitFullscreen().catch(() => {});
+        }
         setIsFullscreen(false);
       } else if ((e.key === 'm' || e.key === 'M') && activeStep?.audioUrl) {
         setIsAudioMuted((prev) => {
@@ -503,9 +580,54 @@ export const PublicTourPlayer: React.FC = () => {
         });
       }
     };
+
+    keyDownHandlerRef.current = handleKeyDown;
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentStepIndex, manifest, isFullscreen]);
+
+    return () => {
+      if (keyDownHandlerRef.current === handleKeyDown) {
+        keyDownHandlerRef.current = null;
+      }
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [currentStepIndex, manifest, isFullscreen, isCompleted, activeStep?.audioUrl]);
+
+  // Fullscreen change listener to sync isFullscreen state with native controls
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
+  }, []);
+
+  // Touch navigation handlers for mobile swipe
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length === 1) {
+      touchStartXRef.current = e.touches[0].clientX;
+      touchStartYRef.current = e.touches[0].clientY;
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (touchStartXRef.current === null || touchStartYRef.current === null) return;
+    const endX = e.changedTouches[0].clientX;
+    const endY = e.changedTouches[0].clientY;
+    const dx = endX - touchStartXRef.current;
+    const dy = endY - touchStartYRef.current;
+
+    touchStartXRef.current = null;
+    touchStartYRef.current = null;
+
+    // Detect intentional horizontal swipes (>50px) with minimal vertical tilt
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      if (dx < 0) {
+        handleNextStep();
+      } else {
+        handlePrevStep();
+      }
+    }
+  };
 
   // Calculate live Tooltip position relative to full viewport
   const viewportSize = { width: window.innerWidth || 1280, height: window.innerHeight || 800 };
@@ -677,6 +799,8 @@ export const PublicTourPlayer: React.FC = () => {
     <div
       ref={playerContainerRef}
       className="relative w-full h-screen overflow-hidden bg-slate-50 font-['Plus_Jakarta_Sans',sans-serif]"
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
       style={{
         '--theme-color': themeColor
       } as React.CSSProperties}
@@ -693,14 +817,25 @@ export const PublicTourPlayer: React.FC = () => {
       </div>
 
       {/* 1. Full-Bleed Native Website Canvas (100% Viewport, Zero Frames) */}
-      <iframe
-        ref={iframeRef}
-        title="Interactive Guide"
-        className={`w-full h-full border-0 bg-white transition-opacity duration-300 ${
-          loading ? 'opacity-0' : 'opacity-100'
-        }`}
-        sandbox="allow-same-origin allow-popups allow-forms"
-      />
+      <div className="w-full h-full overflow-auto">
+        <iframe
+          ref={iframeRef}
+          title="Interactive Guide"
+          className={`h-full border-0 bg-white transition-opacity duration-300 ${
+            loading ? 'opacity-0' : 'opacity-100'
+          } ${manifest.displayMode === 'responsive' ? 'w-full' : ''}`}
+          style={
+            manifest.displayMode === 'responsive'
+              ? undefined
+              : {
+                  // Standard: lock to captured desktop width so CSS breakpoints stay as recorded
+                  width: Math.max(currentSnapshot?.viewport?.width || 1280, 1024),
+                  minWidth: '100%'
+                }
+          }
+          sandbox="allow-same-origin allow-popups allow-forms"
+        />
+      </div>
 
       {/* Step Error Overlay */}
       {stepError && (
@@ -942,7 +1077,7 @@ export const PublicTourPlayer: React.FC = () => {
                   zIndex: 35,
                   top: `${tooltipPosition.top}px`,
                   left: `${tooltipPosition.left}px`,
-                  width: '340px',
+                  width: 'min(340px, calc(100vw - 32px))',
                   opacity: liveTargetRect.isVisible === false ? 0.9 : 1
                 }}
               >
@@ -1241,26 +1376,41 @@ export const PublicTourPlayer: React.FC = () => {
             <span className="hidden sm:inline">Prev</span>
           </button>
 
-          {/* Progress Indicator Dots — respects allowStepJumping setting */}
-          <div className="flex items-center gap-1.5">
-            {manifest.steps.map((_, idx) => (
-              <button
-                key={idx}
-                onClick={() => manifest.allowStepJumping !== false && setCurrentStepIndex(idx)}
-                className={`h-2 rounded-full transition-all ${
-                  manifest.allowStepJumping !== false ? 'cursor-pointer' : 'cursor-default'
-                } ${
-                  idx === currentStepIndex
-                    ? 'w-6 bg-[#0c3c60]'
-                    : idx < currentStepIndex
-                    ? 'w-2 bg-emerald-500'
-                    : 'w-2 bg-slate-200 hover:bg-slate-300'
-                }`}
-                title={manifest.allowStepJumping !== false ? `Jump to Step ${idx + 1}` : `Step ${idx + 1}`}
-                disabled={manifest.allowStepJumping === false}
-              />
-            ))}
-          </div>
+          {/* Progress Indicator — adapts to compact counter when steps > 12 to prevent overflow */}
+          {manifest.steps.length <= 12 ? (
+            <div className="flex items-center gap-1.5">
+              {manifest.steps.map((_, idx) => (
+                <button
+                  key={idx}
+                  onClick={() => manifest.allowStepJumping !== false && setCurrentStepIndex(idx)}
+                  className={`h-2 rounded-full transition-all ${
+                    manifest.allowStepJumping !== false ? 'cursor-pointer' : 'cursor-default'
+                  } ${
+                    idx === currentStepIndex
+                      ? 'w-6 bg-[#0c3c60]'
+                      : idx < currentStepIndex
+                      ? 'w-2 bg-emerald-500'
+                      : 'w-2 bg-slate-200 hover:bg-slate-300'
+                  }`}
+                  title={
+                    manifest.allowStepJumping !== false
+                      ? `Jump to Step ${idx + 1}`
+                      : `Step ${idx + 1} (jumping disabled — use Next/Back or action buttons)`
+                  }
+                  disabled={manifest.allowStepJumping === false}
+                  aria-label={
+                    manifest.allowStepJumping !== false
+                      ? `Jump to Step ${idx + 1}`
+                      : `Step ${idx + 1}`
+                  }
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="flex items-center gap-1.5 px-3 py-0.5 bg-slate-100 rounded-full text-[11px] font-bold text-slate-700">
+              <span>Step {currentStepIndex + 1} of {manifest.totalSteps}</span>
+            </div>
+          )}
 
           <span className="text-[11px] font-mono font-bold text-slate-500">
             {Math.round(((currentStepIndex + 1) / manifest.totalSteps) * 100)}%

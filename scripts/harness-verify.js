@@ -33,6 +33,15 @@ console.log('🔒 [2/4] Scanning for client-side secret leaks...');
 const clientSrc = path.join(rootDir, 'packages/client/src');
 const extSrc = path.join(rootDir, 'packages/ext-tour/src');
 
+const SECRET_LEAK_PATTERNS = [
+  'R2_SECRET_ACCESS_KEY',
+  'VITE_R2_SECRET',
+  'secretAccessKey',
+  'uploadDOMSnapshotToR2',
+  'uploadManifestToR2',
+  'createR2Client'
+];
+
 function scanForSecrets(dir) {
   if (!fs.existsSync(dir)) return;
   const files = fs.readdirSync(dir, { recursive: true });
@@ -40,9 +49,11 @@ function scanForSecrets(dir) {
     const fullPath = path.join(dir, file);
     if (fs.statSync(fullPath).isFile() && (file.endsWith('.ts') || file.endsWith('.tsx') || file.endsWith('.js'))) {
       const content = fs.readFileSync(fullPath, 'utf8');
-      if (content.includes('R2_SECRET_ACCESS_KEY') && !fullPath.includes('configService.ts')) {
-        console.error(`❌ Potential secret reference found in client code: ${file}`);
-        hasErrors = true;
+      for (const pattern of SECRET_LEAK_PATTERNS) {
+        if (content.includes(pattern)) {
+          console.error(`❌ Potential secret/R2-write reference "${pattern}" found in client code: ${file}`);
+          hasErrors = true;
+        }
       }
     }
   }

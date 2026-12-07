@@ -13,8 +13,8 @@
     "matches": [
       "http://localhost/*",
       "http://127.0.0.1/*",
-      "https://*.rsamdio.org/*",
-      "https://*.netlify.app/*"
+      "https://navigate.rsamdio.org/*",
+      "https://*.rsamdio.org/*"
     ]
   },
   "host_permissions": [

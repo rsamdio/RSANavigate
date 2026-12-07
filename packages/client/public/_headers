@@ -2,9 +2,65 @@
 # Allows seamless iframe embedding on rsamdio.org, district websites, and member portals
 
 /*
-  Content-Security-Policy: frame-ancestors 'self' https://*.rsamdio.org https://rsamdio.org https://*.rotaract.org https://rotaract.org https://*.rotary.org *;
+  Content-Security-Policy: frame-ancestors 'self' https://*.rsamdio.org https://rsamdio.org https://*.rotaract.org https://rotaract.org https://*.rotary.org;
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
 
+# Admin / Studio must not be framed by third parties
+/admin/*
+  Content-Security-Policy: frame-ancestors 'self';
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+
+# HTML files: must-revalidate for instant updates
+/*.html
+  Cache-Control: public, max-age=0, must-revalidate
+
+/index.html
+  Cache-Control: public, max-age=0, must-revalidate
+
+# Immutable Static Bundles and Hashed Assets
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
+
+# Static Brand Assets and Media
+/brand/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/*.webp
+  Cache-Control: public, max-age=31536000, immutable
+
+/*.png
+  Cache-Control: public, max-age=31536000, immutable
+
+/*.svg
+  Cache-Control: public, max-age=31536000, immutable
+
+# AI Discovery & Search Protocols (1 hour cache, stale-while-revalidate)
+/llms.txt
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+
+/llms-full.txt
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+
+/robots.txt
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+
+/sitemap.xml
+  Content-Type: application/xml; charset=utf-8
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+
+/feed.xml
+  Content-Type: application/xml; charset=utf-8
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+
+/opensearch.xml
+  Content-Type: application/opensearchdescription+xml; charset=utf-8
+  Cache-Control: public, max-age=86400
+
+/manifest.webmanifest
+  Content-Type: application/manifest+json; charset=utf-8
+  Cache-Control: public, max-age=86400

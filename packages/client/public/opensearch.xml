@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
+  <ShortName>NAVIGATE</ShortName>
+  <Description>Search interactive walkthroughs and official guides by Rotaract South Asia MDIO</Description>
+  <InputEncoding>UTF-8</InputEncoding>
+  <Image width="16" height="16" type="image/x-icon">https://navigate.rsamdio.org/favicon.ico</Image>
+  <Image width="192" height="192" type="image/webp">https://navigate.rsamdio.org/favicon.webp</Image>
+  <Url type="text/html" template="https://navigate.rsamdio.org/?search={searchTerms}" />
+  <Url type="application/x-suggestions+json" template="https://navigate.rsamdio.org/?search={searchTerms}" />
+  <Contact>info@rsamdio.org</Contact>
+  <Tags>rotaract south asia guides walkthroughs myrotary leadership</Tags>
+  <Developer>Rotaract South Asia MDIO</Developer>
+</OpenSearchDescription>

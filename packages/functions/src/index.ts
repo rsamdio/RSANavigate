@@ -124,29 +124,72 @@ async function verifyAuthorizedCreator(auth: { uid: string; token: { email?: str
   );
 }
 
+const SAFE_ID_RE = /^[a-zA-Z0-9_-]+$/;
+
+function assertSafeId(value: string, label: string): void {
+  if (!value || !SAFE_ID_RE.test(value)) {
+    throw new HttpsError('invalid-argument', `Invalid ${label}. Use only letters, numbers, underscore, and hyphen.`);
+  }
+}
+
+/**
+ * Ensure the caller owns the demo (or is super_admin). Allows create-time uploads when the doc is missing.
+ * Missing/empty authorId is denied for non-super-admins (no open takeover of legacy docs).
+ */
+async function assertDemoAccess(
+  caller: AuthResult,
+  demoId: string,
+  options?: { allowMissing?: boolean }
+): Promise<Record<string, any> | null> {
+  assertSafeId(demoId, 'demoId');
+  const snap = await db.collection('demos').doc(demoId).get();
+  if (!snap.exists) {
+    if (options?.allowMissing) return null;
+    throw new HttpsError('not-found', 'Guide not found.');
+  }
+  const data = snap.data() || {};
+  if (caller.isSuperAdmin) return data;
+  const authorId = typeof data.authorId === 'string' ? data.authorId.trim() : '';
+  if (!authorId) {
+    throw new HttpsError(
+      'permission-denied',
+      'Guide has no owner. Ask a super admin to assign authorship before editing.'
+    );
+  }
+  if (authorId !== caller.uid) {
+    throw new HttpsError('permission-denied', 'You do not own this guide.');
+  }
+  return data;
+}
+
 /**
  * Callable Function: getPresignedUploadUrl
  * Generates a secure, temporary S3/R2 presigned PUT URL for uploading DOM snapshots.
  * Zero secrets are exposed to the client browser.
  */
 export const getPresignedUploadUrl = onCall(async (request) => {
-  await verifyAuthorizedCreator(request.auth);
+  const caller = await verifyAuthorizedCreator(request.auth);
 
   const { demoId, stepId, contentType = 'application/json' } = request.data;
 
   if (!demoId || !stepId) {
     throw new HttpsError('invalid-argument', 'Missing demoId or stepId.');
   }
+  assertSafeId(demoId, 'demoId');
+  assertSafeId(stepId, 'stepId');
+  await assertDemoAccess(caller, demoId, { allowMissing: true });
 
   const { client, bucketName, publicUrl } = getR2Client();
   const isCover = stepId === 'cover' || contentType.startsWith('image/');
   const key = isCover ? `demos/${demoId}/cover.webp` : `demos/${demoId}/snapshots/${stepId}.json`;
+  const cacheControl = 'public, max-age=60, s-maxage=300, must-revalidate';
 
   const command = new PutObjectCommand({
     Bucket: bucketName,
     Key: key,
     ContentType: contentType,
-    CacheControl: 'public, max-age=31536000, immutable'
+    // Short TTL + revalidate so republished snapshots are not stuck behind year-long immutable CDN caches
+    CacheControl: cacheControl
   });
 
   // Generate 15-minute presigned upload URL
@@ -156,7 +199,9 @@ export const getPresignedUploadUrl = onCall(async (request) => {
   return {
     uploadUrl,
     publicUrl: finalPublicUrl,
-    key
+    key,
+    cacheControl,
+    contentType
   };
 });
 
@@ -164,38 +209,36 @@ export const getPresignedUploadUrl = onCall(async (request) => {
  * Helper: Sync all published walkthroughs into static Edge catalog.json on Cloudflare R2
  */
 async function syncCatalogToR2(client: any, bucketName: string, publicUrl: string) {
-  try {
-    const publishedDocs = await db.collection('demos').where('isPublished', '==', true).get();
-    const catalogEntries = publishedDocs.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        slug: data.slug || d.id,
-        title: data.title || 'Interactive Guide',
-        description: data.description || '',
-        coverImageUrl: data.coverImageUrl || '',
-        isFeatured: data.isFeatured || false,
-        tags: data.tags || [],
-        stepOrder: data.stepOrder || [],
-        createdAt: data.createdAt || Date.now(),
-        updatedAt: data.updatedAt || Date.now(),
-        isPublished: true,
-        publishedManifestUrl: data.publishedManifestUrl || `${publicUrl}/demos/${d.id}/manifest.json`
-      };
-    });
+  const publishedDocs = await db.collection('demos').where('isPublished', '==', true).get();
+  const catalogEntries = publishedDocs.docs.map((d) => {
+    const data = d.data();
+    const stepOrder = data.stepOrder || [];
+    return {
+      id: d.id,
+      slug: data.slug || d.id,
+      title: data.title || 'Interactive Guide',
+      description: data.description || '',
+      coverImageUrl: data.coverImageUrl || '',
+      isFeatured: data.isFeatured || false,
+      tags: data.tags || [],
+      stepOrder,
+      stepCount: Array.isArray(stepOrder) ? stepOrder.length : 0,
+      createdAt: data.createdAt || Date.now(),
+      updatedAt: data.updatedAt || Date.now(),
+      isPublished: true,
+      publishedManifestUrl: data.publishedManifestUrl || `${publicUrl}/demos/${d.id}/manifest.json`
+    };
+  });
 
-    await client.send(
-      new PutObjectCommand({
-        Bucket: bucketName,
-        Key: 'demos/catalog.json',
-        Body: JSON.stringify(catalogEntries, null, 2),
-        ContentType: 'application/json',
-        CacheControl: 'public, max-age=60, s-maxage=300'
-      })
-    );
-  } catch (err) {
-    console.warn('Failed to sync catalog.json to R2 Edge CDN:', err);
-  }
+  await client.send(
+    new PutObjectCommand({
+      Bucket: bucketName,
+      Key: 'demos/catalog.json',
+      Body: JSON.stringify(catalogEntries, null, 2),
+      ContentType: 'application/json',
+      CacheControl: 'public, max-age=60, s-maxage=300, must-revalidate'
+    })
+  );
 }
 
 /**
@@ -229,16 +272,42 @@ async function notifyIndexNow(urlList: string[]) {
  * Compiles and directly publishes manifest.json, step HTML snapshots, and edge catalog.json to Cloudflare R2.
  */
 export const publishTourManifest = onCall(async (request) => {
-  await verifyAuthorizedCreator(request.auth);
+  const caller = await verifyAuthorizedCreator(request.auth);
 
-  const { demoId, manifest, snapshots = {} } = request.data;
+  const { demoId, manifest, snapshots = {}, catalogOnly = false } = request.data;
 
-  if (!demoId || !manifest) {
+  if (!demoId || (!manifest && !catalogOnly)) {
     throw new HttpsError('invalid-argument', 'Missing demoId or manifest payload.');
   }
+  await assertDemoAccess(caller, demoId);
 
   const { client, bucketName, publicUrl } = getR2Client();
   const cleanPublicUrl = publicUrl.replace(/\/$/, '');
+
+  if (catalogOnly) {
+    await syncCatalogToR2(client, bucketName, publicUrl);
+    return { success: true, catalogSynced: true };
+  }
+
+  const reservedSlugs = ['admin', 'view', 'auth', 'studio', 'terms', 'privacy', 'login', 'api', 'static'];
+  const publishSlug = typeof manifest?.slug === 'string' ? manifest.slug.trim().toLowerCase() : '';
+  if (publishSlug) {
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(publishSlug) || reservedSlugs.includes(publishSlug)) {
+      throw new HttpsError('invalid-argument', 'Invalid or reserved vanity slug.');
+    }
+    const slugClash = await db.collection('demos').where('slug', '==', publishSlug).limit(5).get();
+    const taken = slugClash.docs.some((d) => d.id !== demoId);
+    if (taken) {
+      throw new HttpsError('invalid-argument', `Slug "${publishSlug}" is already in use.`);
+    }
+  }
+
+  const SNAPSHOT_CACHE_CONTROL = 'public, max-age=60, s-maxage=300, must-revalidate';
+  const publishCacheBust = String(
+    (manifest as any)?.publishedAt
+      ? Date.parse((manifest as any).publishedAt) || Date.now()
+      : Date.now()
+  );
 
   // 1. Upload all provided step DOM snapshots to R2
   const snapshotEntries = Object.entries(snapshots as Record<string, any>);
@@ -251,7 +320,7 @@ export const publishTourManifest = onCall(async (request) => {
           Key: snapKey,
           Body: JSON.stringify(snapObj),
           ContentType: 'application/json',
-          CacheControl: 'public, max-age=31536000, immutable'
+          CacheControl: SNAPSHOT_CACHE_CONTROL
         })
       );
     }
@@ -281,7 +350,7 @@ export const publishTourManifest = onCall(async (request) => {
                 Key: `demos/${demoId}/snapshots/${stepId}.json`,
                 Body: JSON.stringify(snapData),
                 ContentType: 'application/json',
-                CacheControl: 'public, max-age=31536000, immutable'
+                CacheControl: SNAPSHOT_CACHE_CONTROL
               })
             );
           }
@@ -292,12 +361,12 @@ export const publishTourManifest = onCall(async (request) => {
     }
   }
 
-  // 2. Ensure each step manifest points to its absolute R2 snapshot URL
+  // 2. Absolute R2 snapshot URLs with cache-bust so returning viewers skip stale CDN/IDB entries
   if (manifest.steps && Array.isArray(manifest.steps)) {
     for (const step of manifest.steps) {
       const stepId = step.stepId || step.id;
       if (stepId) {
-        step.snapshotUrl = `${cleanPublicUrl}/demos/${demoId}/snapshots/${stepId}.json`;
+        step.snapshotUrl = `${cleanPublicUrl}/demos/${demoId}/snapshots/${stepId}.json?v=${publishCacheBust}`;
       }
     }
   }
@@ -311,7 +380,7 @@ export const publishTourManifest = onCall(async (request) => {
     Key: key,
     Body: body,
     ContentType: 'application/json',
-    CacheControl: 'public, max-age=300, s-maxage=3600'
+    CacheControl: 'public, max-age=60, s-maxage=300, must-revalidate'
   });
 
   await client.send(command);
@@ -328,19 +397,31 @@ export const publishTourManifest = onCall(async (request) => {
     { merge: true }
   );
 
-  // 5. Update static edge catalog on R2
-  await syncCatalogToR2(client, bucketName, cleanPublicUrl);
+  // 5. Update static edge catalog on R2 (fail closed — do not claim publish if catalog is stale)
+  try {
+    await syncCatalogToR2(client, bucketName, cleanPublicUrl);
+  } catch (err) {
+    console.error(`[publishTourManifest] catalog sync failed for ${demoId}:`, err);
+    throw new HttpsError('internal', 'Published assets uploaded but edge catalog sync failed. Retry publish.');
+  }
 
   // 6. Push real-time update to IndexNow search engines (Bing, Yandex, etc.)
   const guideSlug = (manifest as any).slug || demoId;
-  await notifyIndexNow([
+  const notifyUrls = new Set<string>([
     `https://navigate.rsamdio.org/view/${guideSlug}`,
+    `https://navigate.rsamdio.org/${guideSlug}`,
     'https://navigate.rsamdio.org/'
   ]);
+  if (demoId !== guideSlug) {
+    notifyUrls.add(`https://navigate.rsamdio.org/view/${demoId}`);
+  }
+  await notifyIndexNow(Array.from(notifyUrls));
 
   return {
     success: true,
-    manifestUrl: finalPublicManifestUrl
+    manifestUrl: finalPublicManifestUrl,
+    // Return rewritten manifest (versioned snapshot URLs) so clients cache the live Edge shape
+    manifest
   };
 });
 
@@ -465,13 +546,18 @@ export const listUsers = onCall(async (request) => {
  * Fetches a draft DOM snapshot server-side with zero CORS restrictions.
  */
 export const getDraftSnapshot = onCall(async (request) => {
-  await verifyAuthorizedCreator(request.auth);
+  const caller = await verifyAuthorizedCreator(request.auth);
   const { demoId, stepId } = request.data || {};
   if (!demoId || !stepId) {
     throw new HttpsError('invalid-argument', 'Missing demoId or stepId.');
   }
+  if (typeof stepId !== 'string') {
+    throw new HttpsError('invalid-argument', 'stepId must be a string.');
+  }
+  await assertDemoAccess(caller, demoId);
 
   const cleanStepId = stepId.replace(/^local:\/\/snapshots\/[^/]+\//, '').replace(/\.json$/, '');
+  assertSafeId(cleanStepId, 'stepId');
 
   try {
     const bucket = getStorage().bucket();
@@ -495,11 +581,12 @@ export const getDraftSnapshot = onCall(async (request) => {
  * and re-syncs the public edge catalog.json.
  */
 export const deleteTourAssets = onCall(async (request) => {
-  await verifyAuthorizedCreator(request.auth);
+  const caller = await verifyAuthorizedCreator(request.auth);
   const { demoId } = request.data || {};
   if (!demoId) {
     throw new HttpsError('invalid-argument', 'Missing demoId.');
   }
+  await assertDemoAccess(caller, demoId);
 
   console.log(`[deleteTourAssets] Initiating full deletion for demo: ${demoId}`);
 
@@ -548,8 +635,12 @@ export const deleteTourAssets = onCall(async (request) => {
       console.log(`[deleteTourAssets] No R2 objects found for ${demoId} (may not have been published).`);
     }
   } catch (err) {
-    console.warn(`[deleteTourAssets] R2 deletion failed for ${demoId}:`, err);
-    // Non-fatal: continue with Firestore/Storage cleanup even if R2 fails
+    console.error(`[deleteTourAssets] R2 deletion failed for ${demoId}:`, err);
+    // Fail closed — do not wipe Firestore ownership if Edge assets may still be public
+    throw new HttpsError(
+      'internal',
+      'Failed to delete guide assets from Edge CDN. Guide kept so you can retry without leaving public orphans.'
+    );
   }
 
   // 2. Delete all draft snapshots from Firebase Storage
@@ -560,6 +651,16 @@ export const deleteTourAssets = onCall(async (request) => {
   } catch (err) {
     console.warn(`[deleteTourAssets] Storage deletion failed for ${demoId}:`, err);
   }
+
+  // Fetch slug before deleting demo document for IndexNow de-indexing
+  let guideSlug = demoId;
+  try {
+    const demoSnap = await db.collection('demos').doc(demoId).get();
+    if (demoSnap.exists) {
+      const d = demoSnap.data();
+      if (d?.slug) guideSlug = d.slug;
+    }
+  } catch {}
 
   // 3. Delete orphaned Firestore subcollections and root document
   try {
@@ -593,71 +694,142 @@ export const deleteTourAssets = onCall(async (request) => {
 
   // 4. Re-sync public edge catalog.json so the guide disappears from the public portal
   if (r2Client) {
-    await syncCatalogToR2(r2Client, r2BucketName, r2PublicUrl);
-    console.log(`[deleteTourAssets] Edge catalog.json re-synced after deletion of ${demoId}`);
+    try {
+      await syncCatalogToR2(r2Client, r2BucketName, r2PublicUrl);
+      console.log(`[deleteTourAssets] Edge catalog.json re-synced after deletion of ${demoId}`);
+    } catch (err) {
+      console.error(`[deleteTourAssets] catalog sync failed after deleting ${demoId}:`, err);
+      throw new HttpsError(
+        'internal',
+        'Guide assets deleted but edge catalog sync failed. Retry delete or run catalog sync.'
+      );
+    }
   }
+
+  // 5. Push update to IndexNow search engines so deleted guide URLs are immediately de-indexed
+  const deindexUrls = new Set<string>([
+    `https://navigate.rsamdio.org/view/${demoId}`,
+    `https://navigate.rsamdio.org/${demoId}`,
+    'https://navigate.rsamdio.org/'
+  ]);
+  if (guideSlug && guideSlug !== demoId) {
+    deindexUrls.add(`https://navigate.rsamdio.org/view/${guideSlug}`);
+    deindexUrls.add(`https://navigate.rsamdio.org/${guideSlug}`);
+  }
+  await notifyIndexNow(Array.from(deindexUrls));
 
   return { success: true };
 });
 
 /**
  * Callable Function: unpublishTourManifest
- * Removes a guide's manifest.json from Cloudflare R2 CDN, marks it as unpublished
+ * Removes all R2 edge objects for the guide (manifest + snapshots + cover), marks it unpublished
  * in Firestore, and re-syncs the public edge catalog.json.
- * The Firestore document is preserved (guide remains a draft in Studio).
+ * The Firestore draft document is preserved (guide remains editable in Studio).
  */
 export const unpublishTourManifest = onCall(async (request) => {
-  await verifyAuthorizedCreator(request.auth);
+  const caller = await verifyAuthorizedCreator(request.auth);
   const { demoId } = request.data || {};
   if (!demoId) {
     throw new HttpsError('invalid-argument', 'Missing demoId.');
   }
+  await assertDemoAccess(caller, demoId);
 
   console.log(`[unpublishTourManifest] Unpublishing demo: ${demoId}`);
 
-  // 1. Delete manifest.json from Cloudflare R2
+  // Fetch existing demo doc to get the slug for IndexNow de-indexing
+  let guideSlug = demoId;
   try {
-    const { client, bucketName, publicUrl } = getR2Client();
+    const demoSnap = await db.collection('demos').doc(demoId).get();
+    if (demoSnap.exists) {
+      const data = demoSnap.data();
+      if (data?.slug) {
+        guideSlug = data.slug;
+      }
+    }
+  } catch (snapErr) {
+    console.warn(`[unpublishTourManifest] Could not fetch slug for ${demoId}:`, snapErr);
+  }
 
-    await client.send(new DeleteObjectCommand({
-      Bucket: bucketName,
-      Key: `demos/${demoId}/manifest.json`
-    }));
-    console.log(`[unpublishTourManifest] R2 manifest deleted for ${demoId}`);
+  const { client, bucketName, publicUrl } = getR2Client();
 
-    // 2. Update Firestore: mark as unpublished, clear manifest URL
-    await db.collection('demos').doc(demoId).set(
-      {
-        isPublished: false,
-        publishedManifestUrl: null,
-        updatedAt: Date.now()
-      },
-      { merge: true }
-    );
-    console.log(`[unpublishTourManifest] Firestore updated for ${demoId}`);
+  // Wipe all Edge objects under demos/${demoId}/ (not just manifest.json)
+  try {
+    let continuationToken: string | undefined;
+    const keysToDelete: { Key: string }[] = [];
+    do {
+      const listCmd = new ListObjectsV2Command({
+        Bucket: bucketName,
+        Prefix: `demos/${demoId}/`,
+        ContinuationToken: continuationToken
+      });
+      const listRes = await client.send(listCmd);
+      if (listRes.Contents) {
+        listRes.Contents.forEach((obj) => {
+          if (obj.Key) keysToDelete.push({ Key: obj.Key });
+        });
+      }
+      continuationToken = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
+    } while (continuationToken);
 
-    // 3. Re-sync edge catalog.json (guide should no longer appear on public portal)
+    if (keysToDelete.length > 0) {
+      const CHUNK_SIZE = 1000;
+      for (let i = 0; i < keysToDelete.length; i += CHUNK_SIZE) {
+        const chunk = keysToDelete.slice(i, i + CHUNK_SIZE);
+        await client.send(
+          new DeleteObjectsCommand({
+            Bucket: bucketName,
+            Delete: { Objects: chunk, Quiet: true }
+          })
+        );
+      }
+      console.log(`[unpublishTourManifest] Deleted ${keysToDelete.length} R2 objects for ${demoId}`);
+    } else {
+      // Still attempt explicit manifest delete for older layouts
+      await client.send(
+        new DeleteObjectCommand({
+          Bucket: bucketName,
+          Key: `demos/${demoId}/manifest.json`
+        })
+      );
+      console.log(`[unpublishTourManifest] No prefix objects; ensured manifest delete for ${demoId}`);
+    }
+  } catch (err) {
+    console.error(`[unpublishTourManifest] R2 wipe failed for ${demoId}:`, err);
+    throw new HttpsError('internal', 'Failed to remove guide from Edge CDN. Unpublish aborted.');
+  }
+
+  await db.collection('demos').doc(demoId).set(
+    {
+      isPublished: false,
+      publishedManifestUrl: null,
+      updatedAt: Date.now()
+    },
+    { merge: true }
+  );
+  console.log(`[unpublishTourManifest] Firestore updated for ${demoId}`);
+
+  try {
     await syncCatalogToR2(client, bucketName, publicUrl);
     console.log(`[unpublishTourManifest] Edge catalog.json re-synced after unpublish of ${demoId}`);
   } catch (err) {
-    // If R2 is not configured or deletion fails, still mark as unpublished in Firestore
-    console.warn(`[unpublishTourManifest] R2 operation failed for ${demoId}:`, err);
-    try {
-      await db.collection('demos').doc(demoId).set(
-        { isPublished: false, publishedManifestUrl: null, updatedAt: Date.now() },
-        { merge: true }
-      );
-    } catch (fsErr) {
-      console.error(`[unpublishTourManifest] Firestore fallback also failed:`, fsErr);
-      throw new HttpsError('internal', 'Failed to unpublish tour.');
-    }
+    console.error(`[unpublishTourManifest] catalog sync failed for ${demoId}:`, err);
+    throw new HttpsError(
+      'internal',
+      'Guide unpublished on Edge but catalog sync failed. Retry unpublish to refresh the directory.'
+    );
   }
 
-  // 4. Push update to IndexNow search engines so stale guide URLs are de-indexed/updated
-  await notifyIndexNow([
+  const deindexUrls = new Set<string>([
     `https://navigate.rsamdio.org/view/${demoId}`,
+    `https://navigate.rsamdio.org/${demoId}`,
     'https://navigate.rsamdio.org/'
   ]);
+  if (guideSlug && guideSlug !== demoId) {
+    deindexUrls.add(`https://navigate.rsamdio.org/view/${guideSlug}`);
+    deindexUrls.add(`https://navigate.rsamdio.org/${guideSlug}`);
+  }
+  await notifyIndexNow(Array.from(deindexUrls));
 
-  return { success: true };
+  return { success: true, catalogSynced: true };
 });

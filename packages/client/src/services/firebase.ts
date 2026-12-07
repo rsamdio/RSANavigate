@@ -480,13 +480,25 @@ export async function deleteDemoFromFirebaseStorage(demoId: string): Promise<voi
 export async function callGetPresignedUploadUrl(
   demoId: string,
   stepId: string
-): Promise<{ uploadUrl: string; publicUrl: string; key: string } | null> {
+): Promise<{
+  uploadUrl: string;
+  publicUrl: string;
+  key: string;
+  cacheControl?: string;
+  contentType?: string;
+} | null> {
   if (!functionsInstance) return null;
   try {
-    const fn = httpsCallable<{ demoId: string; stepId: string }, { uploadUrl: string; publicUrl: string; key: string }>(
-      functionsInstance,
-      'getPresignedUploadUrl'
-    );
+    const fn = httpsCallable<
+      { demoId: string; stepId: string },
+      {
+        uploadUrl: string;
+        publicUrl: string;
+        key: string;
+        cacheControl?: string;
+        contentType?: string;
+      }
+    >(functionsInstance, 'getPresignedUploadUrl');
     const res = await fn({ demoId, stepId });
     return res.data;
   } catch (err) {
@@ -501,15 +513,21 @@ export async function callGetPresignedUploadUrl(
 export async function callPublishTourManifest(
   demoId: string,
   manifest: any,
-  snapshots?: Record<string, any>
-): Promise<{ success: boolean; manifestUrl: string } | null> {
+  snapshots?: Record<string, any>,
+  catalogOnly = false
+): Promise<{
+  success: boolean;
+  manifestUrl?: string;
+  catalogSynced?: boolean;
+  manifest?: any;
+} | null> {
   if (!functionsInstance) return null;
   try {
-    const fn = httpsCallable<{ demoId: string; manifest: any; snapshots?: Record<string, any> }, { success: boolean; manifestUrl: string }>(
-      functionsInstance,
-      'publishTourManifest'
-    );
-    const res = await fn({ demoId, manifest, snapshots });
+    const fn = httpsCallable<
+      { demoId: string; manifest?: any; snapshots?: Record<string, any>; catalogOnly?: boolean },
+      { success: boolean; manifestUrl?: string; catalogSynced?: boolean; manifest?: any }
+    >(functionsInstance, 'publishTourManifest');
+    const res = await fn({ demoId, manifest, snapshots, catalogOnly });
     return res.data;
   } catch (err) {
     console.warn('Cloud Function publishTourManifest call failed:', err);

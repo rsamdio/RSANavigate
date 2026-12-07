@@ -1,11 +1,48 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    // Draft snapshots uploaded during walkthrough creation & authoring
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid));
+    }
+
+    function isCreatorOrAdmin() {
+      return isSignedIn()
+        && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid))
+        && userDoc().data.role in ['creator', 'super_admin'];
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn()
+        && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid))
+        && userDoc().data.role == 'super_admin';
+    }
+
+    function demoDoc(demoId) {
+      return firestore.get(/databases/(default)/documents/demos/$(demoId));
+    }
+
+    function demoExists(demoId) {
+      return firestore.exists(/databases/(default)/documents/demos/$(demoId));
+    }
+
+    // Owner of an existing guide, or create-time drafts before the Firestore demo doc exists.
+    // Super admins can access any draft path.
+    function canAccessDraft(demoId) {
+      return isSuperAdmin() || (
+        isCreatorOrAdmin() && (
+          !demoExists(demoId) ||
+          demoDoc(demoId).data.authorId == request.auth.uid
+        )
+      );
+    }
+
+    // Draft snapshots — never world-readable; scoped to owner (or create-time)
     match /drafts/{demoId}/{allPaths=**} {
-      allow read: if true;
-      allow write: if request.auth != null;
-      allow delete: if request.auth != null;
+      allow read, write, delete: if canAccessDraft(demoId);
     }
   }
 }

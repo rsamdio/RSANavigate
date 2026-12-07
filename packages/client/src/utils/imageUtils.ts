@@ -91,8 +91,10 @@ export async function uploadCoverImage(
       const putRes = await fetch(presigned.uploadUrl, {
         method: 'PUT',
         headers: {
-          'Content-Type': 'image/webp',
-          'Cache-Control': 'public, max-age=31536000, immutable'
+          'Content-Type': presigned.contentType || 'image/webp',
+          // Must match CacheControl signed into the presigned PutObjectCommand
+          'Cache-Control':
+            presigned.cacheControl || 'public, max-age=60, s-maxage=300, must-revalidate'
         },
         body: blob
       });

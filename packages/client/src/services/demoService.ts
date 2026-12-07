@@ -4,8 +4,6 @@ import {
   TourManifest,
   StepManifest,
   DOMSnapshot,
-  uploadManifestToR2,
-  uploadDOMSnapshotToR2,
   APP_INDEXNOW_CONFIG
 } from '@serverless-tour/common';
 import {
@@ -82,26 +80,76 @@ export function markDemoDeleted(demoId: string): void {
   } catch {}
 }
 
+function clearDemoDeletedTombstone(demoId: string): void {
+  if (!demoId) return;
+  try {
+    const raw = sessionStorage.getItem(DELETED_DEMOS_KEY);
+    if (!raw) return;
+    const list: string[] = JSON.parse(raw);
+    const next = list.filter((id) => id !== demoId);
+    sessionStorage.setItem(DELETED_DEMOS_KEY, JSON.stringify(next));
+  } catch {}
+}
+
 /**
  * Reserved URL slugs that must not collide with system routes in App.tsx
  */
 export const RESERVED_SLUGS = ['admin', 'view', 'auth', 'studio', 'terms', 'privacy', 'login', 'api', 'static'];
 
 /**
- * Validate a custom slug for uniqueness against reserved system routes
+ * Validate a custom slug for format + reserved routes.
+ * Pass excludeDemoId when editing an existing guide to allow keeping its own slug.
  */
-export function validateSlug(slug: string): { valid: boolean; reason?: string } {
+export function validateSlug(slug: string, excludeDemoId?: string): { valid: boolean; reason?: string } {
   if (!slug || slug.trim().length === 0) {
     return { valid: false, reason: 'Slug cannot be empty.' };
   }
   const clean = slug.trim().toLowerCase();
-  if (!/^[a-z0-9-]+$/.test(clean)) {
-    return { valid: false, reason: 'Slug can only contain lowercase letters, numbers, and hyphens.' };
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(clean)) {
+    return { valid: false, reason: 'Slug can only contain lowercase letters, numbers, and hyphens (no leading/trailing hyphen).' };
   }
   if (RESERVED_SLUGS.includes(clean)) {
     return { valid: false, reason: `"${clean}" is a reserved system path. Try "${clean}-guide" instead.` };
   }
+  try {
+    const raw = localStorage.getItem(LOCAL_STORAGE_DEMOS_KEY);
+    if (raw) {
+      const map: Record<string, DemoDocument> = JSON.parse(raw);
+      const collision = Object.values(map).find(
+        (d) => d.slug === clean && d.id !== excludeDemoId && !isDemoDeleted(d.id)
+      );
+      if (collision) {
+        return { valid: false, reason: `Slug "${clean}" is already used by another guide.` };
+      }
+    }
+  } catch {}
   return { valid: true };
+}
+
+/** Auto-suffix -2, -3, … until the slug is unique in local cache (and optionally Firestore later). */
+export async function ensureUniqueSlug(baseSlug: string, excludeDemoId?: string): Promise<string> {
+  let candidate = baseSlug;
+  let n = 2;
+  while (true) {
+    const result = validateSlug(candidate, excludeDemoId);
+    if (result.valid) {
+      if (db && isFirebaseConfigured()) {
+        try {
+          const q = query(collection(db, 'demos'), where('slug', '==', candidate));
+          const snap = await getDocs(q);
+          const taken = snap.docs.some((d) => d.id !== excludeDemoId);
+          if (!taken) return candidate;
+        } catch {
+          return candidate;
+        }
+      } else {
+        return candidate;
+      }
+    }
+    candidate = `${baseSlug}-${n}`;
+    n += 1;
+    if (n > 100) return `${baseSlug}-${Date.now().toString(36)}`;
+  }
 }
 
 // Local change listeners for offline cache synchronization
@@ -113,13 +161,15 @@ function notifyLocalChange() {
 /**
  * Get all demos
  */
-export async function getDemos(authorId?: string): Promise<DemoDocument[]> {
+export async function getDemos(authorId?: string, options?: { isSuperAdmin?: boolean }): Promise<DemoDocument[]> {
   const firestoreDemos: DemoDocument[] = [];
+  const isSuperAdmin = options?.isSuperAdmin === true;
   if (db && isFirebaseConfigured()) {
     try {
-      const q = authorId
-        ? query(collection(db, 'demos'), where('authorId', '==', authorId), orderBy('updatedAt', 'desc'))
-        : query(collection(db, 'demos'), orderBy('updatedAt', 'desc'));
+      const q =
+        authorId && !isSuperAdmin
+          ? query(collection(db, 'demos'), where('authorId', '==', authorId), orderBy('updatedAt', 'desc'))
+          : query(collection(db, 'demos'), orderBy('updatedAt', 'desc'));
       const snapshot = await getDocs(q);
       firestoreDemos.push(
         ...snapshot.docs
@@ -137,6 +187,9 @@ export async function getDemos(authorId?: string): Promise<DemoDocument[]> {
     const map: Record<string, DemoDocument> = JSON.parse(raw);
     for (const localDemo of Object.values(map)) {
       if (isDemoDeleted(localDemo.id)) continue;
+      if (authorId && !isSuperAdmin && localDemo.authorId && localDemo.authorId !== authorId && localDemo.authorId !== 'local_creator') {
+        continue;
+      }
       if (!firestoreDemos.some((d) => d.id === localDemo.id)) {
         firestoreDemos.push(localDemo);
       }
@@ -148,7 +201,13 @@ export async function getDemos(authorId?: string): Promise<DemoDocument[]> {
 /**
  * Subscribe to realtime demo updates
  */
-export function subscribeDemos(authorId: string | undefined, callback: (demos: DemoDocument[]) => void): () => void {
+export function subscribeDemos(
+  authorId: string | undefined,
+  callback: (demos: DemoDocument[]) => void,
+  options?: { isSuperAdmin?: boolean }
+): () => void {
+  const isSuperAdmin = options?.isSuperAdmin === true;
+
   const mergeLocalDemos = (firestoreDemos: DemoDocument[]): DemoDocument[] => {
     const combined = [...firestoreDemos];
     const raw = localStorage.getItem(LOCAL_STORAGE_DEMOS_KEY);
@@ -157,19 +216,33 @@ export function subscribeDemos(authorId: string | undefined, callback: (demos: D
         const localMap: Record<string, DemoDocument> = JSON.parse(raw);
         for (const localDemo of Object.values(localMap)) {
           if (isDemoDeleted(localDemo.id)) continue;
+          if (
+            authorId &&
+            !isSuperAdmin &&
+            localDemo.authorId &&
+            localDemo.authorId !== authorId &&
+            localDemo.authorId !== 'local_creator'
+          ) {
+            continue;
+          }
           const exists = combined.some((d) => d.id === localDemo.id || (d.slug && d.slug === localDemo.slug));
           if (!exists) {
             combined.push(localDemo);
 
-            // Auto-sync local draft to Firestore in background — only when authenticated
-            if (db && isFirebaseConfigured() && auth?.currentUser) {
+            // Auto-sync only own local drafts to Firestore
+            if (db && isFirebaseConfigured() && auth?.currentUser && authorId) {
+              const resolvedAuthor =
+                localDemo.authorId === 'local_creator' || !localDemo.authorId
+                  ? authorId
+                  : localDemo.authorId;
+              if (resolvedAuthor !== authorId && !isSuperAdmin) continue;
+
               const cleanDemo = {
                 ...localDemo,
-                authorId: localDemo.authorId === 'local_creator' ? (authorId || 'creator') : (localDemo.authorId || authorId || 'creator')
+                authorId: resolvedAuthor
               };
               setDoc(doc(db, 'demos', localDemo.id), cleanDemo, { merge: true }).catch(() => {});
 
-              // Also sync steps from local storage to Firestore
               const stepsRaw = localStorage.getItem(LOCAL_STORAGE_STEPS_KEY);
               if (stepsRaw) {
                 try {
@@ -191,7 +264,10 @@ export function subscribeDemos(authorId: string | undefined, callback: (demos: D
   };
 
   if (db && isFirebaseConfigured()) {
-    const q = collection(db, 'demos');
+    const q =
+      authorId && !isSuperAdmin
+        ? query(collection(db, 'demos'), where('authorId', '==', authorId))
+        : collection(db, 'demos');
 
     let currentFirestoreDemos: DemoDocument[] = [];
     const unsub = onSnapshot(
@@ -239,7 +315,7 @@ export function generateSlugFromTitle(title: string): string {
   const raw = title
     .toLowerCase()
     .trim()
-    .replace(/[^\w\s-]/g, '')
+    .replace(/[^a-z0-9\s-]/g, '')
     .replace(/[\s_-]+/g, '-')
     .replace(/^-+|-+$/g, '');
   return RESERVED_SLUGS.includes(raw) ? `${raw}-guide` : raw;
@@ -296,7 +372,8 @@ export async function createDemo(
   authorEmail = ''
 ): Promise<DemoDocument> {
   const demoId = `demo_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 6)}`;
-  const slug = generateSlugFromTitle(title) || demoId;
+  const baseSlug = generateSlugFromTitle(title) || demoId;
+  const slug = await ensureUniqueSlug(baseSlug, demoId);
   const newDemo: DemoDocument = {
     id: demoId,
     title,
@@ -379,6 +456,15 @@ export async function createDemo(
  * Update demo metadata
  */
 export async function updateDemo(demoId: string, updates: Partial<DemoDocument>): Promise<void> {
+  if (typeof updates.slug === 'string' && updates.slug.length > 0) {
+    const slugCheck = validateSlug(updates.slug, demoId);
+    if (!slugCheck.valid) {
+      throw new Error(slugCheck.reason || 'Invalid slug');
+    }
+    // Ensure uniqueness against Firestore when available
+    updates.slug = await ensureUniqueSlug(updates.slug, demoId);
+  }
+
   // Strip undefined values — Firestore rejects them with "Unsupported field value: undefined"
   const stripUndefined = <T extends object>(obj: T): T => {
     const result: any = {};
@@ -390,6 +476,10 @@ export async function updateDemo(demoId: string, updates: Partial<DemoDocument>)
     return result as T;
   };
   const cleanUpdates = stripUndefined({ ...updates, updatedAt: Date.now() });
+
+  // If a published guide's catalog-facing fields change, refresh Edge catalog via Cloud Function
+  const catalogFields = ['title', 'description', 'coverImageUrl', 'isFeatured', 'tags', 'slug'] as const;
+  const touchesCatalog = catalogFields.some((k) => cleanUpdates[k] !== undefined);
 
   if (db && isFirebaseConfigured()) {
     try {
@@ -409,31 +499,25 @@ export async function updateDemo(demoId: string, updates: Partial<DemoDocument>)
   map[demoId] = { ...(map[demoId] || { id: demoId, title: 'Walkthrough', stepOrder: [], isPublished: false }), ...cleanUpdates };
   localStorage.setItem(LOCAL_STORAGE_DEMOS_KEY, JSON.stringify(map));
   notifyLocalChange();
+
+  if (touchesCatalog && map[demoId]?.isPublished && isFirebaseConfigured()) {
+    try {
+      await callPublishTourManifest(demoId, { demoId } as TourManifest, {}, true);
+    } catch (e) {
+      console.warn('Published catalog sync notice:', e);
+    }
+  }
 }
 
 /**
  * Delete a demo and all its steps
  */
 export async function deleteDemo(demoId: string): Promise<void> {
-  // 1. Immediately record in session tombstones to prevent resurrection from delayed snapshots
-  markDemoDeleted(demoId);
-
-  // 2. Immediate direct client-side Firestore document deletion
-  // This synchronously updates Firestore SDK's local client cache so any immediate read sees it deleted
-  if (db && isFirebaseConfigured()) {
-    try {
-      const deleteDocPromise = deleteDoc(doc(db, 'demos', demoId));
-      const timeoutPromise = new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 8000));
-      await Promise.race([deleteDocPromise, timeoutPromise]);
-    } catch (e) {
-      console.warn('Direct client-side deleteDoc notice:', e);
-    }
-  }
-
-  // 3. Invoke Cloud Function deleteTourAssets to completely wipe server-side infrastructure:
-  // (R2 manifest + all snapshots, Storage drafts, subcollections, and re-sync catalog.json)
-  let cloudFunctionSucceeded = false;
+  // Invoke Cloud Function FIRST while the Firestore demo doc still exists.
+  // deleteTourAssets asserts ownership, wipes R2 + Storage + Firestore + catalog.
+  // Fail closed: never tombstone / wipe local state if Edge wipe did not confirm.
   if (isFirebaseConfigured()) {
+    let cloudFunctionSucceeded = false;
     try {
       const res = await callDeleteTourAssets(demoId);
       if (res && res.success) {
@@ -443,44 +527,44 @@ export async function deleteDemo(demoId: string): Promise<void> {
       console.warn('callDeleteTourAssets error:', e);
     }
 
-    // 3b. Robust Fallback: If Cloud Function was unavailable or errored, execute deep client-side cleanup
-    if (!cloudFunctionSucceeded && db) {
-      console.info(`[deleteDemo] Executing client-side fallback cleanup for ${demoId}`);
-      try {
-        // Batch delete steps subcollection
-        const stepsSnapshot = await getDocs(collection(db, 'demos', demoId, 'steps'));
-        if (!stepsSnapshot.empty) {
-          const batch = writeBatch(db);
-          stepsSnapshot.docs.forEach((docSnap) => batch.delete(docSnap.ref));
-          await batch.commit();
-        }
-      } catch (e) {
-        console.warn('Client-side step subcollection delete fallback notice:', e);
-      }
-
-      try {
-        // Batch delete snapshots subcollection
-        const snapsSnapshot = await getDocs(collection(db, 'demos', demoId, 'snapshots'));
-        if (!snapsSnapshot.empty) {
-          const batch = writeBatch(db);
-          snapsSnapshot.docs.forEach((docSnap) => batch.delete(docSnap.ref));
-          await batch.commit();
-        }
-      } catch (e) {
-        console.warn('Client-side snapshots subcollection delete fallback notice:', e);
-      }
-
-      // Re-ensure root document is deleted
-      try {
-        await deleteDoc(doc(db, 'demos', demoId));
-      } catch (e) {}
-
-      // Cleanup Storage drafts from client
-      deleteDemoFromFirebaseStorage(demoId).catch(console.warn);
+    if (!cloudFunctionSucceeded) {
+      clearDemoDeletedTombstone(demoId);
+      throw new Error(
+        'Failed to delete guide from Edge CDN. The guide was kept in Studio so you can retry without leaving public orphans.'
+      );
     }
+  } else if (db) {
+    // Local/dev without Cloud Functions — client-side Firestore cleanup only
+    try {
+      const stepsSnapshot = await getDocs(collection(db, 'demos', demoId, 'steps'));
+      if (!stepsSnapshot.empty) {
+        const batch = writeBatch(db);
+        stepsSnapshot.docs.forEach((docSnap) => batch.delete(docSnap.ref));
+        await batch.commit();
+      }
+    } catch (e) {
+      console.warn('Client-side step subcollection delete notice:', e);
+    }
+    try {
+      const snapsSnapshot = await getDocs(collection(db, 'demos', demoId, 'snapshots'));
+      if (!snapsSnapshot.empty) {
+        const batch = writeBatch(db);
+        snapsSnapshot.docs.forEach((docSnap) => batch.delete(docSnap.ref));
+        await batch.commit();
+      }
+    } catch (e) {
+      console.warn('Client-side snapshots subcollection delete notice:', e);
+    }
+    try {
+      await deleteDoc(doc(db, 'demos', demoId));
+    } catch (e) {}
+    deleteDemoFromFirebaseStorage(demoId).catch(console.warn);
   }
 
-  // 4. Purge IndexedDB drafts & snapshots (awaiting completion)
+  // Tombstone only after Edge/Firestore wipe confirmed (or local-only cleanup path)
+  markDemoDeleted(demoId);
+
+  // Purge IndexedDB drafts & snapshots
   try {
     await Promise.allSettled([
       deleteIdbDraft(demoId),
@@ -490,9 +574,14 @@ export async function deleteDemo(demoId: string): Promise<void> {
     console.warn('IndexedDB purge notice:', e);
   }
 
-  // 5. Purge local storage caches
+  // 5. Purge local storage caches (including compiled manifests)
   const raw = localStorage.getItem(LOCAL_STORAGE_DEMOS_KEY);
   const map: Record<string, DemoDocument> = raw ? JSON.parse(raw) : {};
+  const deletedSlug = map[demoId]?.slug;
+  try {
+    localStorage.removeItem(`manifest_${demoId}`);
+    if (deletedSlug) localStorage.removeItem(`manifest_${deletedSlug}`);
+  } catch {}
   delete map[demoId];
   localStorage.setItem(LOCAL_STORAGE_DEMOS_KEY, JSON.stringify(map));
 
@@ -935,7 +1024,9 @@ export async function saveDOMSnapshot(demoId: string, stepId: string, snapshot: 
       const uploadRes = await fetch(presigned.uploadUrl, {
         method: 'PUT',
         headers: {
-          'Content-Type': 'application/json'
+          'Content-Type': presigned.contentType || 'application/json',
+          'Cache-Control':
+            presigned.cacheControl || 'public, max-age=60, s-maxage=300, must-revalidate'
         },
         body: JSON.stringify(snapshot)
       });
@@ -948,18 +1039,7 @@ export async function saveDOMSnapshot(demoId: string, stepId: string, snapshot: 
     }
   }
 
-  // 5. Direct client-side R2 upload fallback (if credentials configured)
-  const r2Config = getR2Config();
-  if (isR2Configured()) {
-    try {
-      const r2Url = await uploadDOMSnapshotToR2(r2Config, demoId, stepId, snapshot);
-      await saveIdbSnapshot(r2Url, snapshot);
-      return r2Url;
-    } catch (err) {
-      console.warn('Cloudflare R2 snapshot upload failed, saved to IndexedDB:', err);
-    }
-  }
-
+  // Presigned upload is the only browser→R2 write path (ADR-002). Local/IDB URL is the offline fallback.
   return localUrl;
 }
 
@@ -1193,6 +1273,13 @@ export async function publishDemo(
   const demo = await getDemo(demoId);
   if (!demo) throw new Error('Demo not found');
 
+  if (demo.slug) {
+    const slugCheck = validateSlug(demo.slug, demoId);
+    if (!slugCheck.valid) {
+      throw new Error(slugCheck.reason || 'Invalid slug — fix Guide Settings before publishing.');
+    }
+  }
+
   const steps = await getSteps(demoId);
   if (steps.length === 0) throw new Error('Cannot publish demo without steps');
 
@@ -1217,9 +1304,9 @@ export async function publishDemo(
     targetCoordinates: step.targetCoordinates,
     placement: step.placement,
     triggerType: step.triggerType,
-    stepType: step.stepType || 'tooltip',
-    showBeacon: step.showBeacon !== false,
-    showSpotlight: step.showSpotlight === true,
+    stepType: step.stepType,
+    showBeacon: step.showBeacon,
+    showSpotlight: step.showSpotlight,
     focusBackdrop: step.focusBackdrop,
     targetHighlight: step.targetHighlight,
     beaconConfig: step.beaconConfig,
@@ -1274,34 +1361,19 @@ export async function publishDemo(
   let manifestUrl = '';
 
   onProgress?.(65, 'Deploying static bundles and snapshots to Cloudflare R2 Edge CDN...');
-  // 1. Try secure Firebase Cloud Function server-side publish (uploads snapshots, manifest & edge catalog)
+  // Server-side publish only (ADR-002) — uploads snapshots, manifest & edge catalog
   const fnRes = await callPublishTourManifest(demoId, manifest, snapshots);
   if (fnRes && fnRes.manifestUrl) {
     manifestUrl = fnRes.manifestUrl;
-  } else if (isR2Configured()) {
-    // 2. Direct client-side R2 upload fallback
-    const r2Config = getR2Config();
-    const cleanPublicUrl = r2Config.publicUrl.replace(/\/$/, '');
-    try {
-      // Upload each snapshot to R2
-      for (const [stepId, snapObj] of Object.entries(snapshots)) {
-        await uploadDOMSnapshotToR2(r2Config, demoId, stepId, snapObj);
-      }
-      for (const step of stepManifests) {
-        step.snapshotUrl = `${cleanPublicUrl}/demos/${demoId}/snapshots/${step.stepId}.json`;
-      }
-      manifestUrl = await uploadManifestToR2(r2Config, demoId, manifest);
-    } catch (err) {
-      console.warn('R2 manifest upload failed, using local published route:', err);
-    }
+  } else {
+    throw new Error(
+      'Publish failed: Cloud Function did not return a manifest URL. Check that you are signed in as a creator and Functions + R2 secrets are configured.'
+    );
   }
 
   onProgress?.(90, 'Updating Edge directory catalog & locking published state...');
 
   const vanityPath = demo.slug || demoId;
-  if (!manifestUrl) {
-    manifestUrl = `${window.location.origin}/view/${vanityPath}`;
-  }
 
   // Update demo document in Firestore/LocalStorage
   await updateDemo(demoId, {
@@ -1309,21 +1381,14 @@ export async function publishDemo(
     publishedManifestUrl: manifestUrl
   });
 
-  // Store compiled manifest in local store for instantaneous zero-latency preview
-  localStorage.setItem(`manifest_${demoId}`, JSON.stringify(manifest));
+  // Cache the Edge-rewritten manifest (versioned snapshot URLs) when the callable returns it
+  const cachedManifest = (fnRes as any)?.manifest || manifest;
+  localStorage.setItem(`manifest_${demoId}`, JSON.stringify(cachedManifest));
   if (demo.slug) {
-    localStorage.setItem(`manifest_${demo.slug}`, JSON.stringify(manifest));
+    localStorage.setItem(`manifest_${demo.slug}`, JSON.stringify(cachedManifest));
   }
 
-  // If Cloud Function did not handle it (client-side upload fallback), push to IndexNow directly
-  if (!fnRes?.manifestUrl) {
-    notifyIndexNowClient([
-      `https://navigate.rsamdio.org/view/${vanityPath}`,
-      'https://navigate.rsamdio.org/'
-    ]);
-  }
-
-  return { manifestUrl, manifest };
+  return { manifestUrl, manifest: cachedManifest };
 }
 
 /**
@@ -1362,63 +1427,16 @@ export async function loadPublicCatalog(): Promise<DemoDocument[]> {
   return [];
 }
 
-/**
- * Load static TourManifest for Zero-Database Public Player
- */
-export async function loadPublicTourManifest(demoIdOrSlug: string, isPreview = false): Promise<TourManifest> {
-  // 1. Try local cached manifest (bypass if preview)
-  if (!isPreview) {
-    const localCached = localStorage.getItem(`manifest_${demoIdOrSlug}`);
-    if (localCached) {
-      try {
-        return JSON.parse(localCached);
-      } catch {
-        // Fallback
-      }
-    }
-  }
-
-  // 2. Try R2 Direct ID URL (bypass if preview)
-  const r2Config = getR2Config();
-  if (!isPreview && r2Config.publicUrl) {
-    const cleanPublicUrl = r2Config.publicUrl.replace(/\/$/, '');
-    const r2ManifestUrl = `${cleanPublicUrl}/demos/${demoIdOrSlug}/manifest.json`;
-    try {
-      const res = await fetch(r2ManifestUrl);
-      if (res.ok) {
-        return (await res.json()) as TourManifest;
-      }
-    } catch {
-      // Fallback
-    }
-
-    // 3. If accessing by custom slug, resolve against edge catalog.json
-    try {
-      const catalog = await loadPublicCatalog();
-      const match = catalog.find((c) => c.slug === demoIdOrSlug || c.id === demoIdOrSlug);
-      if (match) {
-        const slugManifestUrl = `${cleanPublicUrl}/demos/${match.id}/manifest.json`;
-        const res = await fetch(slugManifestUrl);
-        if (res.ok) {
-          return (await res.json()) as TourManifest;
-        }
-      }
-    } catch {
-      // Fallback
-    }
-  }
-
-  // 4. Fallback to constructing manifest from local/Firestore store
-  const demo = await getDemo(demoIdOrSlug);
-  if (!demo) throw new Error(`Walkthrough "${demoIdOrSlug}" not found`);
-
-  const steps = await getSteps(demo.id);
+function buildManifestFromDemoAndSteps(demo: DemoDocument, steps: StepDocument[]): TourManifest {
   const orderedSteps: StepDocument[] = [];
   if (demo.stepOrder && demo.stepOrder.length > 0) {
     demo.stepOrder.forEach((id) => {
       const step = steps.find((s) => s.id === id);
       if (step) orderedSteps.push(step);
     });
+    for (const step of steps) {
+      if (!demo.stepOrder.includes(step.id)) orderedSteps.push(step);
+    }
   } else {
     orderedSteps.push(...steps);
   }
@@ -1472,26 +1490,114 @@ export async function loadPublicTourManifest(demoIdOrSlug: string, isPreview = f
 }
 
 /**
+ * Load TourManifest for Studio/authoring contexts (may use Firestore).
+ * Public player must use publicTourService.loadPublicTourManifest instead.
+ */
+export async function loadPublicTourManifest(demoIdOrSlug: string, isPreview = false): Promise<TourManifest> {
+  // Preview: prefer live draft from local/Firestore over a stale published cache
+  if (isPreview) {
+    try {
+      const demo = await getDemo(demoIdOrSlug);
+      if (demo) {
+        const steps = await getSteps(demo.id);
+        if (steps.length > 0) {
+          return buildManifestFromDemoAndSteps(demo, steps);
+        }
+      }
+    } catch {
+      // Fall through to network / cache paths
+    }
+  }
+
+  const r2Config = getR2Config();
+  let sawNotFound = false;
+  let sawNetworkFailure = false;
+
+  // Network-first R2 (never serve unpublished 404s from localStorage)
+  if (!isPreview && r2Config.publicUrl) {
+    const cleanPublicUrl = r2Config.publicUrl.replace(/\/$/, '');
+    const r2ManifestUrl = `${cleanPublicUrl}/demos/${demoIdOrSlug}/manifest.json`;
+    try {
+      const res = await fetch(r2ManifestUrl, { cache: 'no-cache' });
+      if (res.ok) {
+        const manifest = (await res.json()) as TourManifest;
+        try {
+          localStorage.setItem(`manifest_${demoIdOrSlug}`, JSON.stringify(manifest));
+        } catch {}
+        return manifest;
+      }
+      if (res.status === 404) {
+        sawNotFound = true;
+        try {
+          localStorage.removeItem(`manifest_${demoIdOrSlug}`);
+        } catch {}
+      }
+    } catch {
+      sawNetworkFailure = true;
+    }
+
+    try {
+      const catalog = await loadPublicCatalog();
+      const match = catalog.find((c) => c.slug === demoIdOrSlug || c.id === demoIdOrSlug);
+      if (match) {
+        const slugManifestUrl = `${cleanPublicUrl}/demos/${match.id}/manifest.json`;
+        const res = await fetch(slugManifestUrl, { cache: 'no-cache' });
+        if (res.ok) {
+          const manifest = (await res.json()) as TourManifest;
+          try {
+            localStorage.setItem(`manifest_${demoIdOrSlug}`, JSON.stringify(manifest));
+          } catch {}
+          return manifest;
+        }
+        if (res.status === 404) {
+          sawNotFound = true;
+          try {
+            localStorage.removeItem(`manifest_${demoIdOrSlug}`);
+            if (match.slug) localStorage.removeItem(`manifest_${match.slug}`);
+            localStorage.removeItem(`manifest_${match.id}`);
+          } catch {}
+        }
+      }
+    } catch {
+      sawNetworkFailure = true;
+    }
+  }
+
+  // Offline-only cache fallback (never after confirmed 404 / unpublish)
+  if (!isPreview && sawNetworkFailure && !sawNotFound) {
+    const localCached = localStorage.getItem(`manifest_${demoIdOrSlug}`);
+    if (localCached) {
+      try {
+        return JSON.parse(localCached);
+      } catch {}
+    }
+  }
+
+  // Construct from local/Firestore store
+  const demo = await getDemo(demoIdOrSlug);
+  if (!demo) throw new Error(`Walkthrough "${demoIdOrSlug}" not found`);
+
+  const steps = await getSteps(demo.id);
+  return buildManifestFromDemoAndSteps(demo, steps);
+}
+
+/**
  * Unpublish a Demo (Revert to Draft status)
  */
 export async function unpublishDemo(demoId: string): Promise<void> {
-  // 1. Invoke Cloud Function to remove manifest from R2 and re-sync catalog
+  const demo = await getDemo(demoId);
   const fnRes = await callUnpublishTourManifest(demoId);
   if (!fnRes?.success) {
-    // Cloud Function unavailable or R2 not configured — fall back to local-only mark
-    console.warn('unpublishTourManifest Cloud Function unavailable, updating Firestore only.');
-    await updateDemo(demoId, { isPublished: false, publishedManifestUrl: undefined });
-    notifyIndexNowClient([
-      `https://navigate.rsamdio.org/view/${demoId}`,
-      'https://navigate.rsamdio.org/'
-    ]);
+    throw new Error(
+      'Unpublish failed: Cloud Function did not confirm Edge removal. The guide may still be live on the CDN. Please retry.'
+    );
   }
 
-  // 2. Purge both ID-keyed and slug-keyed local manifest caches
+  // Keep local draft flag in sync after Edge success
+  await updateDemo(demoId, { isPublished: false, publishedManifestUrl: undefined });
+
   try {
     localStorage.removeItem(`manifest_${demoId}`);
-    // Also purge slug-keyed cache if slug is known
-    const demo = await getDemo(demoId);
     if (demo?.slug) {
       localStorage.removeItem(`manifest_${demo.slug}`);
     }

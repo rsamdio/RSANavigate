@@ -78,7 +78,8 @@ import {
   computeCardEdgePoint,
   findElementInSnapshot,
   applyDOMModifications,
-  simulateTypingInElement
+  simulateTypingInElement,
+  STUDIO_BRIDGE_MESSAGES
 } from '@serverless-tour/common';
 import {
   getDemo,
@@ -171,6 +172,11 @@ export const StudioEditor: React.FC = () => {
   const [history, setHistory] = useState<StepDocument[][]>([]);
   const [historyIndex, setHistoryIndex] = useState<number>(-1);
   const skipHistoryRef = useRef<boolean>(false);
+  const historyDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const healedSelectorsRef = useRef<Record<string, string>>({});
+  const healPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [isConfirmUnpublishOpen, setIsConfirmUnpublishOpen] = useState(false);
+  const [studioErrorToast, setStudioErrorToast] = useState<string | null>(null);
 
   // Drag and Drop state for timeline reordering
   const [draggedStepIndex, setDraggedStepIndex] = useState<number | null>(null);
@@ -315,34 +321,46 @@ export const StudioEditor: React.FC = () => {
         : doc.scrollingElement?.scrollLeft || doc.documentElement?.scrollLeft || doc.body?.scrollLeft || 0;
     const viewportHeight = iframe.clientHeight || window.innerHeight;
 
+    // Prefer in-memory healed selector (avoids mutating step objects inside RAF)
+    const effectiveSelector =
+      healedSelectorsRef.current[currentStep.id] || currentStep.targetSelector;
+
     // If no meaningful selector (body/html/empty), check if element can be resolved via coordinates
     const isBodyTarget =
-      !currentStep.targetSelector ||
-      currentStep.targetSelector === 'body' ||
-      currentStep.targetSelector === 'html';
+      !effectiveSelector ||
+      effectiveSelector === 'body' ||
+      effectiveSelector === 'html';
 
     let targetEl: Element | null = null;
     if (!isBodyTarget) {
-      targetEl = findElementInSnapshot(doc, currentStep.targetSelector, currentStep.targetCoordinates);
+      targetEl = findElementInSnapshot(doc, effectiveSelector, currentStep.targetCoordinates);
     } else if (currentStep.targetCoordinates && currentStep.targetCoordinates.x !== undefined) {
-      // Auto-heal: If targetSelector was saved as 'body' or blank, locate the element at stored coordinates!
+      // Auto-heal: If targetSelector was saved as 'body' or blank, locate the element at stored coordinates
       targetEl = findElementInSnapshot(doc, undefined, currentStep.targetCoordinates);
       if (targetEl && targetEl !== doc.body && targetEl !== doc.documentElement) {
         const healedSelector = generateCssSelector(targetEl);
         if (healedSelector && healedSelector !== 'body' && healedSelector !== 'html') {
-          currentStep.targetSelector = healedSelector;
-          setSteps((prevSteps) => {
-            const copy = [...prevSteps];
-            if (copy[activeStepIndexRef.current]) {
-              copy[activeStepIndexRef.current] = {
-                ...copy[activeStepIndexRef.current],
-                targetSelector: healedSelector
-              };
-            }
-            return copy;
-          });
-          if (demoId) {
-            saveStep(demoId, { ...currentStep, targetSelector: healedSelector }).catch(() => {});
+          if (healedSelectorsRef.current[currentStep.id] !== healedSelector) {
+            healedSelectorsRef.current[currentStep.id] = healedSelector;
+            if (healPersistTimerRef.current) clearTimeout(healPersistTimerRef.current);
+            healPersistTimerRef.current = setTimeout(() => {
+              const selector = healedSelectorsRef.current[currentStep.id];
+              if (!selector || !demoId) return;
+              setSteps((prevSteps) => {
+                const copy = [...prevSteps];
+                const idx = copy.findIndex((s) => s.id === currentStep.id);
+                if (idx >= 0) {
+                  copy[idx] = { ...copy[idx], targetSelector: selector };
+                }
+                return copy;
+              });
+              saveStep(demoId, { ...currentStep, targetSelector: selector })
+                .then(() => {
+                  setTargetFeedback('Saved healed target selector');
+                  setTimeout(() => setTargetFeedback(null), 2000);
+                })
+                .catch(() => {});
+            }, 600);
           }
         }
       }
@@ -476,7 +494,7 @@ export const StudioEditor: React.FC = () => {
         if (isFromExtension || sList.length === 0) {
           setSyncStatusMessage('Connecting to extension & importing your guide...');
           // Request recorded data directly from extension content script bridge
-          window.postMessage({ type: 'NAVIGATE_STUDIO_REQUEST_RECORDED_TOUR', demoId }, '*');
+          window.postMessage({ type: STUDIO_BRIDGE_MESSAGES.REQUEST_RECORDED_TOUR, demoId }, window.location.origin);
         } else {
           setSyncStatusMessage('Loading walkthrough details & steps...');
         }
@@ -496,13 +514,21 @@ export const StudioEditor: React.FC = () => {
             tags: []
           };
           await updateDemo(demoId!, d);
-        } else if (authorUser && d.authorId !== authorUser.uid) {
-          d = {
-            ...d,
-            authorId: authorUser.uid,
-            authorEmail: authorUser.email || d.authorEmail
-          };
-          await updateDemo(demoId!, d);
+        } else if (
+          authorUser &&
+          d.authorId &&
+          d.authorId !== authorUser.uid &&
+          d.authorId !== 'local_creator' &&
+          authorUser.role !== 'super_admin'
+        ) {
+          // Do not steal ownership — creators may only edit their own guides
+          setSyncStatusMessage('Access denied: this guide belongs to another creator.');
+          setLoading(false);
+          setStudioErrorToast('You do not have permission to edit this guide. It belongs to another creator.');
+          setTimeout(() => {
+            window.location.href = '/admin';
+          }, 1200);
+          return;
         }
         setDemo(d);
 
@@ -560,7 +586,9 @@ export const StudioEditor: React.FC = () => {
     loadData();
 
     const handleWindowMessage = async (event: MessageEvent) => {
-      if (event.data?.type === 'NAVIGATE_STUDIO_RECORDED_TOUR_RESPONSE' && event.data?.demoId === demoId) {
+      // Only trust same-window, same-origin messages (extension content script / Studio itself).
+      if (event.source !== window || event.origin !== window.location.origin) return;
+      if (event.data?.type === STUDIO_BRIDGE_MESSAGES.RECORDED_TOUR_RESPONSE && event.data?.demoId === demoId) {
         const tour = event.data.tourData;
         const isPlaceholderOnly =
           stepsRef.current.length === 1 &&
@@ -622,6 +650,15 @@ export const StudioEditor: React.FC = () => {
             // 2. Update demo metadata preserving existing title & description, updating stepOrder
             const currentDemo = (await getDemo(demoId)) || demo;
             const authorUser = getLocalUser();
+            // Never steal ownership: keep a real authorId; only claim local_creator/creator/missing.
+            const existingAuthor = currentDemo?.authorId;
+            const canClaimOwnership =
+              !existingAuthor ||
+              existingAuthor === 'local_creator' ||
+              existingAuthor === 'creator';
+            const resolvedAuthorId = canClaimOwnership
+              ? authorUser?.uid || existingAuthor || 'creator'
+              : existingAuthor;
             const updatedDemo: DemoDocument = {
               ...(currentDemo || tour.demo),
               id: demoId,
@@ -630,8 +667,11 @@ export const StudioEditor: React.FC = () => {
                 currentDemo?.description ||
                 tour.demo?.description ||
                 `Captured walkthrough containing ${mergedSteps.length} interactive steps.`,
-              authorId: authorUser?.uid || currentDemo?.authorId || 'creator',
-              authorEmail: authorUser?.email || currentDemo?.authorEmail || '',
+              authorId: resolvedAuthorId,
+              authorEmail:
+                canClaimOwnership
+                  ? authorUser?.email || currentDemo?.authorEmail || ''
+                  : currentDemo?.authorEmail || authorUser?.email || '',
               stepOrder: mergedSteps.map((s) => s.id),
               updatedAt: Date.now()
             };
@@ -687,7 +727,7 @@ export const StudioEditor: React.FC = () => {
           isPublished: !!demo.isPublished,
           updatedAt: demo.updatedAt || Date.now()
         };
-        window.postMessage({ type: 'NAVIGATE_STUDIO_ACTIVE_DEMO', activeDemo: activeSummary }, '*');
+        window.postMessage({ type: STUDIO_BRIDGE_MESSAGES.ACTIVE_DEMO, activeDemo: activeSummary }, window.location.origin);
         localStorage.setItem('navigate_studio_active_demo_cache', JSON.stringify(activeSummary));
       } catch (e) {
         // Safe fallback
@@ -1099,6 +1139,28 @@ export const StudioEditor: React.FC = () => {
     const starterSnapshot = currentSnapshot || createDefaultBlankSnapshot(newStepId);
     const snapshotUrl = await saveDOMSnapshot(demoId, newStepId, starterSnapshot);
 
+    const defaults = demo?.defaultStepSettings;
+    const defaultStepType = defaults?.stepType || 'tooltip';
+    const themeColor = defaults?.themeColor || demo?.theme?.primaryColor || '#0c3c60';
+    let seededPlacement: HotspotPlacement = defaults?.tooltipDefaults?.placement || defaults?.placement || 'bottom';
+    let seededCardStyle: 'solid' | 'glass' | 'dark' | 'outline' = defaults?.tooltipDefaults?.cardStyle || defaults?.cardStyle || 'solid';
+    let seededFocusBackdrop: FocusBackdropType = defaults?.tooltipDefaults?.focusBackdrop || defaults?.focusBackdrop || 'none';
+    let seededTargetHighlight: TargetHighlightType = defaults?.tooltipDefaults?.targetHighlight || defaults?.targetHighlight || 'none';
+    let seededShowBeacon = defaults?.tooltipDefaults?.showBeacon !== undefined ? defaults.tooltipDefaults.showBeacon : (defaults?.showBeacon !== undefined ? defaults.showBeacon : true);
+    let seededBeaconConfig = defaults?.tooltipDefaults?.beaconConfig ? { ...defaults.tooltipDefaults.beaconConfig } : defaults?.beaconConfig ? { ...defaults.beaconConfig } : undefined;
+
+    if (defaultStepType === 'beacon') {
+      seededFocusBackdrop = defaults?.beaconDefaults?.focusBackdrop || defaults?.focusBackdrop || 'none';
+      seededTargetHighlight = defaults?.beaconDefaults?.targetHighlight || defaults?.targetHighlight || 'none';
+      seededShowBeacon = true;
+      seededBeaconConfig = {
+        alignment: defaults?.beaconDefaults?.alignment || defaults?.beaconConfig?.alignment || 'center',
+        style: defaults?.beaconDefaults?.style || defaults?.beaconConfig?.style || 'pulse',
+        icon: defaults?.beaconDefaults?.icon !== undefined ? defaults.beaconDefaults.icon : defaults?.beaconConfig?.icon,
+        color: defaults?.beaconDefaults?.color || themeColor
+      };
+    }
+
     const newStep: StepDocument = {
       id: newStepId,
       stepNumber: steps.length + 1,
@@ -1106,10 +1168,15 @@ export const StudioEditor: React.FC = () => {
       description: 'Add a helpful explanation for this step.',
       targetSelector: selector,
       targetCoordinates: coords,
-      placement: 'bottom',
+      placement: seededPlacement,
       triggerType: 'click',
-      stepType: 'tooltip',
-      showBeacon: true,
+      stepType: defaultStepType === 'modal' ? 'tooltip' : defaultStepType,
+      showBeacon: seededShowBeacon,
+      beaconConfig: seededBeaconConfig,
+      cardStyle: seededCardStyle,
+      themeColor,
+      focusBackdrop: seededFocusBackdrop,
+      targetHighlight: seededTargetHighlight,
       buttonText: 'Next Step',
       buttonLayout: 'right',
       showBackButton: true,
@@ -1131,6 +1198,8 @@ export const StudioEditor: React.FC = () => {
     await updateDemo(demoId, {
       stepOrder: updatedSteps.map((s) => s.id)
     });
+    setTargetFeedback('Saved new step');
+    setTimeout(() => setTargetFeedback(null), 2000);
   };
 
   // Add DOM Modification (Blur, Hide, Text Rewrite) with immediate iframe update
@@ -1194,16 +1263,30 @@ export const StudioEditor: React.FC = () => {
     }
   };
 
-  // Undo/Redo logic
+  // Undo/Redo logic — cap at 50 entries; text edits debounce via scheduleHistoryPush
+  const HISTORY_CAP = 50;
+  const historyIndexRef = useRef(historyIndex);
+  useEffect(() => {
+    historyIndexRef.current = historyIndex;
+  }, [historyIndex]);
+
   const pushToHistory = (newSteps: StepDocument[]) => {
     if (skipHistoryRef.current) {
       skipHistoryRef.current = false;
       return;
     }
-    const newHistory = history.slice(0, historyIndex + 1);
-    newHistory.push(newSteps);
-    setHistory(newHistory);
-    setHistoryIndex(newHistory.length - 1);
+    const base = history.slice(0, historyIndexRef.current + 1);
+    base.push(newSteps.map((s) => ({ ...s })));
+    const trimmed = base.length > HISTORY_CAP ? base.slice(base.length - HISTORY_CAP) : base;
+    setHistory(trimmed);
+    setHistoryIndex(trimmed.length - 1);
+  };
+
+  const scheduleHistoryPush = (newSteps: StepDocument[]) => {
+    if (historyDebounceRef.current) clearTimeout(historyDebounceRef.current);
+    historyDebounceRef.current = setTimeout(() => {
+      pushToHistory(newSteps);
+    }, 350);
   };
 
   const handleUndo = () => {
@@ -1244,7 +1327,8 @@ export const StudioEditor: React.FC = () => {
     const newSteps = [...steps];
     newSteps[activeStepIndex] = updatedStep;
 
-    pushToHistory(newSteps);
+    // Debounce history for rapid text edits; structural callers use pushToHistory directly
+    scheduleHistoryPush(newSteps);
     setSteps(newSteps);
     setIsDirty(true);
     setSaveSuccess(false);
@@ -1369,6 +1453,8 @@ export const StudioEditor: React.FC = () => {
     await updateDemo(demoId, {
       stepOrder: updatedSteps.map((s) => s.id)
     });
+    setTargetFeedback('Saved — step added');
+    setTimeout(() => setTargetFeedback(null), 2000);
   };
 
   // Update global default step settings on the demo
@@ -1387,14 +1473,20 @@ export const StudioEditor: React.FC = () => {
     setIsDirty(true);
   };
 
-  // Helper: Apply defaults to any step list in memory
+  // Helper: Apply defaults to any step list in memory.
+  // Non-force mode only fills undefined/null fields so per-step overrides survive.
   const applyDefaultsToSteps = (
     inputSteps: StepDocument[],
     defaults: GlobalStepSettings,
-    themePrimaryColor?: string
+    themePrimaryColor?: string,
+    forceOverwrite = false
   ): StepDocument[] => {
     if (!defaults || inputSteps.length === 0) return inputSteps;
     const themeColor = defaults.themeColor || themePrimaryColor || '#0c3c60';
+    const pick = <T,>(current: T | undefined, next: T | undefined, fallback: T): T => {
+      if (forceOverwrite) return next !== undefined ? next : (current !== undefined ? current : fallback);
+      return current !== undefined && current !== null ? current : (next !== undefined ? next : fallback);
+    };
 
     return inputSteps.map((s) => {
       const type = s.stepType || defaults.stepType || 'tooltip';
@@ -1403,41 +1495,41 @@ export const StudioEditor: React.FC = () => {
         const md = defaults.modalDefaults;
         return {
           ...s,
-          themeColor,
-          cardStyle: md?.cardStyle || defaults.cardStyle || s.cardStyle || 'solid',
-          focusBackdrop: md?.focusBackdrop !== undefined ? md.focusBackdrop : (defaults.focusBackdrop !== undefined ? defaults.focusBackdrop : s.focusBackdrop)
+          themeColor: pick(s.themeColor, themeColor, themeColor),
+          cardStyle: pick(s.cardStyle, md?.cardStyle || defaults.cardStyle, 'solid'),
+          focusBackdrop: pick(s.focusBackdrop, md?.focusBackdrop ?? defaults.focusBackdrop, 'dim')
         };
       } else if (type === 'beacon') {
         const bd = defaults.beaconDefaults;
         return {
           ...s,
-          themeColor,
-          targetHighlight: bd?.targetHighlight !== undefined ? bd.targetHighlight : (defaults.targetHighlight !== undefined ? defaults.targetHighlight : s.targetHighlight),
-          focusBackdrop: bd?.focusBackdrop !== undefined ? bd.focusBackdrop : (defaults.focusBackdrop !== undefined ? defaults.focusBackdrop : s.focusBackdrop),
+          themeColor: pick(s.themeColor, themeColor, themeColor),
+          targetHighlight: pick(s.targetHighlight, bd?.targetHighlight ?? defaults.targetHighlight, 'none'),
+          focusBackdrop: pick(s.focusBackdrop, bd?.focusBackdrop ?? defaults.focusBackdrop, 'none'),
           beaconConfig: {
             ...s.beaconConfig,
-            alignment: bd?.alignment || defaults.beaconConfig?.alignment || s.beaconConfig?.alignment || 'center',
-            style: bd?.style || defaults.beaconConfig?.style || s.beaconConfig?.style || 'pulse',
-            icon: bd?.icon !== undefined ? bd.icon : (defaults.beaconConfig?.icon !== undefined ? defaults.beaconConfig.icon : s.beaconConfig?.icon),
-            color: bd?.color || themeColor
+            alignment: pick(s.beaconConfig?.alignment, bd?.alignment || defaults.beaconConfig?.alignment, 'center'),
+            style: pick(s.beaconConfig?.style, bd?.style || defaults.beaconConfig?.style, 'pulse'),
+            icon: pick(s.beaconConfig?.icon, bd?.icon ?? defaults.beaconConfig?.icon, s.beaconConfig?.icon),
+            color: pick(s.beaconConfig?.color, bd?.color || themeColor, themeColor)
           }
         };
-      } else { // tooltip
+      } else {
         const td = defaults.tooltipDefaults;
         return {
           ...s,
-          themeColor,
-          cardStyle: td?.cardStyle || defaults.cardStyle || s.cardStyle || 'solid',
-          placement: s.placement || td?.placement || defaults.placement || 'bottom',
-          targetHighlight: td?.targetHighlight !== undefined ? td.targetHighlight : (defaults.targetHighlight !== undefined ? defaults.targetHighlight : s.targetHighlight),
-          focusBackdrop: td?.focusBackdrop !== undefined ? td.focusBackdrop : (defaults.focusBackdrop !== undefined ? defaults.focusBackdrop : s.focusBackdrop),
-          showBeacon: td?.showBeacon !== undefined ? td.showBeacon : (defaults.showBeacon !== undefined ? defaults.showBeacon : s.showBeacon),
+          themeColor: pick(s.themeColor, themeColor, themeColor),
+          cardStyle: pick(s.cardStyle, td?.cardStyle || defaults.cardStyle, 'solid'),
+          placement: pick(s.placement, td?.placement || defaults.placement, 'bottom'),
+          targetHighlight: pick(s.targetHighlight, td?.targetHighlight ?? defaults.targetHighlight, 'none'),
+          focusBackdrop: pick(s.focusBackdrop, td?.focusBackdrop ?? defaults.focusBackdrop, 'none'),
+          showBeacon: pick(s.showBeacon, td?.showBeacon ?? defaults.showBeacon, true),
           beaconConfig: {
             ...s.beaconConfig,
-            alignment: td?.beaconConfig?.alignment || defaults.beaconConfig?.alignment || s.beaconConfig?.alignment || 'center',
-            style: td?.beaconConfig?.style || defaults.beaconConfig?.style || s.beaconConfig?.style || 'pulse',
-            icon: td?.beaconConfig?.icon !== undefined ? td.beaconConfig.icon : s.beaconConfig?.icon,
-            color: td?.beaconConfig?.color || themeColor
+            alignment: pick(s.beaconConfig?.alignment, td?.beaconConfig?.alignment || defaults.beaconConfig?.alignment, 'center'),
+            style: pick(s.beaconConfig?.style, td?.beaconConfig?.style || defaults.beaconConfig?.style, 'pulse'),
+            icon: pick(s.beaconConfig?.icon, td?.beaconConfig?.icon, s.beaconConfig?.icon),
+            color: pick(s.beaconConfig?.color, td?.beaconConfig?.color || themeColor, themeColor)
           }
         };
       }
@@ -1449,7 +1541,7 @@ export const StudioEditor: React.FC = () => {
     const defaults = demo?.defaultStepSettings;
     if (!defaults || steps.length === 0) return;
 
-    const updatedSteps = applyDefaultsToSteps(steps, defaults, demo?.theme?.primaryColor);
+    const updatedSteps = applyDefaultsToSteps(steps, defaults, demo?.theme?.primaryColor, true);
     setSteps(updatedSteps);
     setIsDirty(true);
     setTargetFeedback(`✨ Successfully applied design defaults to all ${steps.length} steps!`);
@@ -1754,7 +1846,8 @@ export const StudioEditor: React.FC = () => {
     if (targetEl && isTextInput) {
       simulateTypingInElement(targetEl as any, activeStep.inputAction.textToType, activeStep.inputAction.typingSpeedMs || 45);
     } else {
-      alert('Target element is not an input box. Select a text input or textarea on the canvas to test typing simulation.');
+      setStudioErrorToast('Target element is not an input box. Select a text input or textarea on the canvas to test typing simulation.');
+      setTimeout(() => setStudioErrorToast(null), 4000);
     }
   };
 
@@ -1780,13 +1873,21 @@ export const StudioEditor: React.FC = () => {
   // Revert published walkthrough back to Draft mode
   const handleUnpublish = async () => {
     if (!demoId) return;
-    if (!window.confirm('Are you sure you want to unpublish this walkthrough and revert it to Draft? It will no longer appear on the public directory.')) return;
+    setIsConfirmUnpublishOpen(true);
+  };
+
+  const executeUnpublish = async () => {
+    if (!demoId) return;
+    setIsConfirmUnpublishOpen(false);
     try {
       await unpublishDemo(demoId);
       setDemo((prev) => (prev ? { ...prev, isPublished: false, publishedManifestUrl: undefined } : prev));
       setPublishedUrl('');
+      setTargetFeedback('Walkthrough unpublished — now a draft');
+      setTimeout(() => setTargetFeedback(null), 3000);
     } catch (err: any) {
-      alert(err.message || 'Failed to unpublish walkthrough');
+      setStudioErrorToast(err.message || 'Failed to unpublish walkthrough');
+      setTimeout(() => setStudioErrorToast(null), 5000);
     }
   };
 
@@ -1809,6 +1910,7 @@ export const StudioEditor: React.FC = () => {
       if (e.key === 'Escape') {
         if (isSettingsModalOpen) setIsSettingsModalOpen(false);
         if (isConfirmPublishModalOpen) setIsConfirmPublishModalOpen(false);
+        if (isConfirmUnpublishOpen) setIsConfirmUnpublishOpen(false);
         if (isPublishModalOpen) setIsPublishModalOpen(false);
         if (isAppendRecordModalOpen) setIsAppendRecordModalOpen(false);
         if (selectedDomEl) setSelectedDomEl(null);
@@ -1919,7 +2021,8 @@ export const StudioEditor: React.FC = () => {
         } catch (e) { }
       }, 400);
     } catch (err: any) {
-      alert(err.message || 'Failed to publish walkthrough');
+      setStudioErrorToast(err.message || 'Failed to publish walkthrough');
+      setTimeout(() => setStudioErrorToast(null), 5000);
       setPublishing(false);
     }
   };
@@ -1934,7 +2037,8 @@ export const StudioEditor: React.FC = () => {
       setDemo({ ...demo, coverImageUrl: coverUrl });
       setIsDirty(true);
     } catch (err: any) {
-      alert('Failed to process/upload cover image: ' + (err.message || err));
+      setStudioErrorToast('Failed to process/upload cover image: ' + (err.message || err));
+      setTimeout(() => setStudioErrorToast(null), 5000);
     } finally {
       setUploadingCover(false);
     }
@@ -4071,6 +4175,41 @@ export const StudioEditor: React.FC = () => {
         </button>
       </div>
 
+      {studioErrorToast && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] max-w-md px-4 py-3 rounded-2xl bg-rose-600 text-white text-xs font-bold shadow-xl border border-rose-400">
+          {studioErrorToast}
+        </div>
+      )}
+
+      {isConfirmUnpublishOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-fade-in">
+          <div className="bg-white border border-slate-200 rounded-3xl w-full max-w-md overflow-hidden shadow-2xl">
+            <div className="p-6 border-b border-slate-100">
+              <h3 className="text-lg font-black text-slate-900">Unpublish walkthrough?</h3>
+              <p className="text-xs text-slate-500 mt-2 leading-relaxed">
+                This removes the guide from the public directory and Edge CDN. It will revert to Draft in Studio. Direct CDN URLs stop working after catalog sync.
+              </p>
+            </div>
+            <div className="p-4 flex justify-end gap-2.5 bg-slate-50">
+              <button
+                type="button"
+                onClick={() => setIsConfirmUnpublishOpen(false)}
+                className="px-4 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={executeUnpublish}
+                className="px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Unpublish to Draft
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 1. Double-Confirmation "Go Live" Modal */}
       {isConfirmPublishModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-fade-in">
@@ -4367,7 +4506,7 @@ export const StudioEditor: React.FC = () => {
                     </div>
 
                     <div className={`flex items-center rounded-xl bg-slate-50 border focus-within:bg-white focus-within:ring-2 focus-within:ring-blue-500 overflow-hidden shadow-2xs transition-colors ${
-                      demo?.slug && !validateSlug(demo.slug).valid
+                      demo?.slug && !validateSlug(demo.slug, demo.id).valid
                         ? 'border-rose-400 focus-within:ring-rose-300'
                         : 'border-slate-300 focus-within:border-blue-500'
                     }`}>
@@ -4380,7 +4519,9 @@ export const StudioEditor: React.FC = () => {
                         onChange={(e) => {
                           const sanitized = e.target.value
                             .toLowerCase()
-                            .replace(/[^a-z0-9-_]/g, '-');
+                            .replace(/[^a-z0-9-]/g, '-')
+                            .replace(/-+/g, '-')
+                            .replace(/^-+/, '');
                           if (demo) setDemo({ ...demo, slug: sanitized });
                           setIsDirty(true);
                         }}
@@ -4391,7 +4532,7 @@ export const StudioEditor: React.FC = () => {
 
                     {/* Slug validation feedback */}
                     {demo?.slug && (() => {
-                      const v = validateSlug(demo.slug);
+                      const v = validateSlug(demo.slug, demo.id);
                       return !v.valid ? (
                         <p className="mt-1 text-[11px] text-rose-600 font-semibold flex items-center gap-1">
                           <span>⚠</span> {v.reason}
@@ -4554,7 +4695,7 @@ export const StudioEditor: React.FC = () => {
                             <Lock className="w-3.5 h-3.5 text-blue-600" />
                           </div>
                           <p className="text-[10px] text-slate-500 leading-normal">
-                            Locks the exact recorded desktop layout on all devices (Auto-scaled). Recommended.
+                            Keeps the captured desktop width in the public player so recorded breakpoints stay stable. Recommended.
                           </p>
                         </div>
                       </button>
@@ -4576,7 +4717,7 @@ export const StudioEditor: React.FC = () => {
                             <Smartphone className="w-3.5 h-3.5 text-slate-500" />
                           </div>
                           <p className="text-[10px] text-slate-500 leading-normal">
-                            Allows the page to fluidly adjust breakpoints according to viewer screen size.
+                            Lets the player iframe fill the viewer width so snapshot CSS media queries can adapt.
                           </p>
                         </div>
                       </button>
@@ -4617,8 +4758,11 @@ export const StudioEditor: React.FC = () => {
                       />
                     </label>
 
-                    <label className="flex items-center justify-between cursor-pointer">
-                      <span className="text-xs font-semibold text-slate-700">Allow Viewers to Jump Steps</span>
+                    <label className="flex items-center justify-between cursor-pointer gap-3">
+                      <div>
+                        <span className="text-xs font-semibold text-slate-700 block">Allow Viewers to Jump Steps</span>
+                        <span className="text-[10px] text-slate-500">Controls progress-dot jumps only. Next/Back, keyboard, and branching action buttons still work.</span>
+                      </div>
                       <input
                         type="checkbox"
                         checked={demo?.allowStepJumping ?? true}
@@ -4626,7 +4770,7 @@ export const StudioEditor: React.FC = () => {
                           if (demo) setDemo({ ...demo, allowStepJumping: e.target.checked });
                           setIsDirty(true);
                         }}
-                        className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 accent-[#0c3c60]"
+                        className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 accent-[#0c3c60] shrink-0"
                       />
                     </label>
                   </div>
@@ -5289,7 +5433,7 @@ export const StudioEditor: React.FC = () => {
                   onClick={async () => {
                     let stepsToSave = steps;
                     if (applyDefaultsToAllExistingSteps && demo?.defaultStepSettings) {
-                      stepsToSave = applyDefaultsToSteps(steps, demo.defaultStepSettings, demo.theme?.primaryColor);
+                      stepsToSave = applyDefaultsToSteps(steps, demo.defaultStepSettings, demo.theme?.primaryColor, true);
                       setSteps(stepsToSave);
                     }
                     await handleSaveAll(stepsToSave);
@@ -5342,12 +5486,12 @@ export const StudioEditor: React.FC = () => {
                 window.open(targetUrl, '_blank');
                 window.postMessage(
                   {
-                    type: 'NAVIGATE_START_RECORDING',
+                    type: STUDIO_BRIDGE_MESSAGES.START_RECORDING,
                     demoId,
                     demoTitle: demo?.title || 'Walkthrough',
                     isAppend: true
                   },
-                  '*'
+                  window.location.origin
                 );
               }}
               className="p-6 space-y-4"

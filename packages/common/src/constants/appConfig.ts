@@ -1,4 +1,4 @@
-import { FirebaseConfig, R2Config } from '../types/demo';
+import { FirebaseConfig, PublicR2Config } from '../types/demo';
 
 /**
  * Static NAVIGATE Production Configuration
@@ -13,7 +13,7 @@ export const APP_FIREBASE_CONFIG: FirebaseConfig = {
   appId: '1:35916318000:web:23f17167f017147150b4f5'
 };
 
-export const APP_R2_CONFIG: Pick<R2Config, 'publicUrl' | 'bucketName'> = {
+export const APP_R2_CONFIG: PublicR2Config = {
   publicUrl: 'https://nav.rsamdio.org',
   bucketName: 'navigate'
 };

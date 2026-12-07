@@ -207,10 +207,18 @@ export interface FirebaseConfig {
   appId: string;
 }
 
-export interface R2Config {
+/** Browser-safe R2 config — public CDN fields only (never secrets). */
+export interface PublicR2Config {
+  bucketName: string;
+  publicUrl: string; // e.g. https://pub-xxx.r2.dev or custom CDN URL
+}
+
+/**
+ * Full R2 credentials for server-side uploads only.
+ * Must never be constructed or bundled in packages/client or packages/ext-tour.
+ */
+export interface R2Config extends PublicR2Config {
   accountId: string;
   accessKeyId: string;
   secretAccessKey: string;
-  bucketName: string;
-  publicUrl: string; // e.g. https://pub-xxx.r2.dev or custom CDN URL
 }

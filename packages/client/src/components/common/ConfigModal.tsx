@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Cloud, Database, Key, CheckCircle, Save, HelpCircle, ShieldCheck } from 'lucide-react';
+import { X, Cloud, Database, CheckCircle, Save, HelpCircle, ShieldCheck } from 'lucide-react';
 import { getFirebaseConfig, saveFirebaseConfig, getR2Config, saveR2Config } from '../../services/configService';
 
 interface ConfigModalProps {
@@ -82,48 +82,8 @@ export const ConfigModal: React.FC<ConfigModalProps> = ({ isOpen, onClose, onSav
               <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-2xl text-xs text-blue-800 flex items-start gap-2.5">
                 <HelpCircle className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
                 <div>
-                  Cloudflare R2 provides 10GB free storage and <strong>$0.00 egress fees</strong>. DOM snapshots and published <code className="bg-blue-100/80 px-1 py-0.5 rounded text-blue-900 font-mono">manifest.json</code> static bundles will be served directly from your R2 bucket / CDN.
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                  Cloudflare Account ID
-                </label>
-                <input
-                  type="text"
-                  value={r2Config.accountId}
-                  onChange={(e) => setR2Config({ ...r2Config, accountId: e.target.value })}
-                  placeholder="e.g. 7c9a8b123456789abcdef0123456789a"
-                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600 font-mono"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                    Access Key ID
-                  </label>
-                  <input
-                    type="text"
-                    value={r2Config.accessKeyId}
-                    onChange={(e) => setR2Config({ ...r2Config, accessKeyId: e.target.value })}
-                    placeholder="R2 Access Key"
-                    className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600 font-mono"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                    Secret Access Key
-                  </label>
-                  <input
-                    type="password"
-                    value={r2Config.secretAccessKey}
-                    onChange={(e) => setR2Config({ ...r2Config, secretAccessKey: e.target.value })}
-                    placeholder="R2 Secret Key"
-                    className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600 font-mono"
-                  />
+                  Public CDN settings only. R2 write credentials stay in Firebase Cloud Functions.
+                  Snapshots and <code className="bg-blue-100/80 px-1 py-0.5 rounded text-blue-900 font-mono">manifest.json</code> upload via short-lived presigned URLs.
                 </div>
               </div>
 

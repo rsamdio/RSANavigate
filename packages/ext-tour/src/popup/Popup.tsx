@@ -12,7 +12,7 @@ import {
   Bookmark,
   RefreshCw
 } from 'lucide-react';
-import { APP_PRODUCTION_URL } from '@serverless-tour/common';
+import { APP_PRODUCTION_URL, EXTENSION_RUNTIME_MESSAGES } from '@serverless-tour/common';
 
 interface TourSummary {
   id: string;
@@ -40,7 +40,7 @@ export const Popup: React.FC = () => {
     if (typeof chrome === 'undefined' || !chrome.runtime) return;
 
     // 1. Get current recording state
-    chrome.runtime.sendMessage({ type: 'GET_RECORDING_STATE' }, (res) => {
+    chrome.runtime.sendMessage({ type: EXTENSION_RUNTIME_MESSAGES.GET_RECORDING_STATE }, (res) => {
       if (res && res.session) {
         setIsRecording(res.session.isRecording);
         setDemoTitle(res.session.demoTitle || '');
@@ -73,15 +73,23 @@ export const Popup: React.FC = () => {
       chrome.tabs.query({}, (tabs) => {
         if (tabs) {
           for (const tab of tabs) {
-            if (
-              tab.id &&
-              tab.url &&
-              (tab.url.includes('navigate.rsamdio.org') ||
-                tab.url.includes('localhost') ||
-                tab.url.includes('netlify.app'))
-            ) {
+            if (!tab.id || !tab.url) continue;
+            let isStudioAdminTab = false;
+            try {
+              const u = new URL(tab.url);
+              const host = u.hostname.toLowerCase();
+              const isAllowedHost =
+                host === 'localhost' ||
+                host === '127.0.0.1' ||
+                host === 'navigate.rsamdio.org' ||
+                host.endsWith('.rsamdio.org');
+              isStudioAdminTab = isAllowedHost && u.pathname.startsWith('/admin');
+            } catch {
+              isStudioAdminTab = false;
+            }
+            if (isStudioAdminTab) {
               try {
-                chrome.tabs.sendMessage(tab.id, { type: 'GET_IN_PAGE_STUDIO_DEMOS' }, (tabRes) => {
+                chrome.tabs.sendMessage(tab.id, { type: EXTENSION_RUNTIME_MESSAGES.GET_IN_PAGE_STUDIO_DEMOS }, (tabRes) => {
                   if (chrome.runtime.lastError) return;
                   if (tabRes && tabRes.success && Array.isArray(tabRes.demos)) {
                     foundLiveStudio = true;
@@ -99,7 +107,7 @@ export const Popup: React.FC = () => {
         // 3. If no live studio tab responded immediately, query background storage
         setTimeout(() => {
           if (!foundLiveStudio) {
-            chrome.runtime.sendMessage({ type: 'LIST_RECORDED_DEMOS', forcePurge }, (res) => {
+            chrome.runtime.sendMessage({ type: EXTENSION_RUNTIME_MESSAGES.LIST_RECORDED_DEMOS, forcePurge }, (res) => {
               if (res && Array.isArray(res.tours)) {
                 updateFromToursList(res.tours, res.activeDemoId);
               }
@@ -108,7 +116,7 @@ export const Popup: React.FC = () => {
         }, 120);
       });
     } else {
-      chrome.runtime.sendMessage({ type: 'LIST_RECORDED_DEMOS', forcePurge }, (res) => {
+      chrome.runtime.sendMessage({ type: EXTENSION_RUNTIME_MESSAGES.LIST_RECORDED_DEMOS, forcePurge }, (res) => {
         if (res && Array.isArray(res.tours)) {
           updateFromToursList(res.tours, res.activeDemoId);
         }
@@ -132,7 +140,7 @@ export const Popup: React.FC = () => {
   const handleSyncWithStudio = () => {
     setIsSyncing(true);
     if (typeof chrome !== 'undefined' && chrome.runtime) {
-      chrome.runtime.sendMessage({ type: 'CLEAR_GHOST_RECORDINGS' }, () => {
+      chrome.runtime.sendMessage({ type: EXTENSION_RUNTIME_MESSAGES.CLEAR_GHOST_RECORDINGS }, () => {
         fetchTours(true);
         setTimeout(() => setIsSyncing(false), 500);
       });
@@ -151,7 +159,7 @@ export const Popup: React.FC = () => {
     if (typeof chrome !== 'undefined' && chrome.runtime) {
       chrome.runtime.sendMessage(
         {
-          type: 'START_RECORDING',
+          type: EXTENSION_RUNTIME_MESSAGES.START_RECORDING,
           demoId: targetDemoId,
           demoTitle: targetTitle,
           isAppend
@@ -170,9 +178,13 @@ export const Popup: React.FC = () => {
 
   const handleStopRecording = () => {
     if (typeof chrome !== 'undefined' && chrome.runtime) {
-      chrome.runtime.sendMessage({ type: 'STOP_RECORDING' }, () => {
+      chrome.runtime.sendMessage({ type: EXTENSION_RUNTIME_MESSAGES.STOP_RECORDING }, (res) => {
         setIsRecording(false);
-        handleOpenStudio();
+        // The service worker already opened Studio; avoid opening a second tab.
+        const alreadyOpened = !!res && (res.openedStudio === true || typeof res.studioTabId === 'number');
+        if (!alreadyOpened) {
+          handleOpenStudio();
+        }
       });
     }
   };

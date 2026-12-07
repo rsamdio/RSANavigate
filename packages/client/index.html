@@ -13,14 +13,25 @@
     <meta name="theme-color" content="#0c3c60" />
     <link rel="canonical" href="https://navigate.rsamdio.org/" />
 
+    <!-- Regional GEO Meta Tags (South Asia Regional Discovery) -->
+    <meta name="geo.region" content="IN;LK;NP;BD;MV;BT" />
+    <meta name="geo.placename" content="South Asia" />
+    <meta name="geo.position" content="20.5937;78.9629" />
+    <meta name="ICBM" content="20.5937, 78.9629" />
+
+    <!-- Discovery, Syndication & PWA Manifest -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="search" type="application/opensearchdescription+xml" title="NAVIGATE" href="/opensearch.xml" />
+    <link rel="alternate" type="application/rss+xml" title="NAVIGATE Guides RSS" href="/feed.xml" />
+    <link rel="preload" href="/rsamdio.webp" as="image" type="image/webp" />
+
     <!-- Google tag (gtag.js) -->
     <script async src="https://www.googletagmanager.com/gtag/js?id=G-QZDYH5YMXH"></script>
     <script>
       window.dataLayer = window.dataLayer || [];
       function gtag(){dataLayer.push(arguments);}
       gtag('js', new Date());
-
-      gtag('config', 'G-QZDYH5YMXH');
+      // Page views are tracked by AnalyticsTracker in the SPA router (avoids double-counting).
     </script>
 
     <!-- Favicons -->
@@ -62,6 +73,15 @@
             "alternateName": ["Rotaract South Asia MDIO", "RSA MDIO"],
             "url": "https://rsamdio.org",
             "logo": "https://navigate.rsamdio.org/rsamdio.webp",
+            "parentOrganization": {
+              "@type": "NGO",
+              "name": "Rotary International",
+              "url": "https://www.rotary.org",
+              "sameAs": [
+                "https://www.wikidata.org/wiki/Q131346",
+                "https://en.wikipedia.org/wiki/Rotary_International"
+              ]
+            },
             "areaServed": [
               { "@type": "Country", "name": "India" },
               { "@type": "Country", "name": "Sri Lanka" },
@@ -70,12 +90,22 @@
               { "@type": "Country", "name": "Maldives" },
               { "@type": "Country", "name": "Bhutan" }
             ],
+            "knowsAbout": [
+              "Rotaract",
+              "Rotary International",
+              "Youth Leadership",
+              "Nonprofit Administration",
+              "My Rotary",
+              "District Reporting"
+            ],
             "sameAs": [
               "https://x.com/rsa_mdio",
               "https://www.instagram.com/rsamdio/",
               "https://www.facebook.com/rsamdio/",
               "https://www.linkedin.com/company/rsamdio/",
-              "https://www.youtube.com/@rsamdio"
+              "https://www.youtube.com/@rsamdio",
+              "https://www.wikidata.org/wiki/Q1056586",
+              "https://en.wikipedia.org/wiki/Rotaract"
             ]
           },
           {
@@ -161,13 +191,89 @@
       }
     </script>
 
-    <!-- Google Fonts Preconnect & Stylesheet -->
+    <!-- Google Fonts Preconnect & Optimized Stylesheet -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Open+Sans:wght@400;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+    <!-- Immediate Zero-FOUC Preloader Styling -->
+    <style>
+      #app-preloader {
+        min-height: 100vh;
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background-color: #f8fafc;
+        margin: 0;
+        padding: 0;
+      }
+      .preloader-brand {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 16px;
+      }
+      .preloader-spinner {
+        width: 28px;
+        height: 28px;
+        border: 3px solid #e2e8f0;
+        border-top-color: #0c3c60;
+        border-radius: 50%;
+        animation: rsaSpin 0.75s linear infinite;
+      }
+      @keyframes rsaSpin {
+        to { transform: rotate(360deg); }
+      }
+    </style>
   </head>
   <body class="bg-[#f8fafc] text-slate-900 antialiased font-['Plus_Jakarta_Sans',sans-serif] selection:bg-[#0c3c60] selection:text-white min-h-screen">
-    <div id="root"></div>
+    <div id="root">
+      <div id="app-preloader" aria-label="Loading NAVIGATE...">
+        <div class="preloader-brand">
+          <img src="/rsamdio.webp" alt="Rotaract South Asia MDIO" width="180" height="36" style="height: 36px; width: auto; max-width: 80vw; object-fit: contain;" />
+          <div class="preloader-spinner"></div>
+        </div>
+      </div>
+    </div>
+    <noscript>
+      <!-- Semantic SEO & Accessibility Pre-Shell for Non-JS Clients and Search Indexers -->
+      <header style="padding: 16px; background: #ffffff; border-bottom: 1px solid #e2e8f0; display: flex; align-items: center; justify-content: space-between;">
+        <div style="display: flex; align-items: center; gap: 12px;">
+          <img src="/rsamdio.webp" alt="Rotaract South Asia MDIO" width="160" height="32" style="height: 32px; width: auto;" />
+          <span style="font-weight: 800; font-size: 18px; color: #0c3c60;">NAVIGATE</span>
+        </div>
+      </header>
+      <main style="max-width: 1200px; margin: 0 auto; padding: 32px 16px; font-family: system-ui, sans-serif;">
+        <h1 style="font-size: 32px; font-weight: 800; color: #0f172a; margin-bottom: 8px;">
+          NAVIGATE - Interactive Walkthroughs &amp; Official Guide Portal
+        </h1>
+        <p style="font-size: 16px; color: #475569; max-width: 720px; line-height: 1.6; margin-bottom: 24px;">
+          An initiative by <strong>Rotaract South Asia MDIO</strong> providing step-by-step interactive walkthroughs and reference resources for Rotaract club leaders, District Rotaract Representatives (DRRs), and members across India, Sri Lanka, Nepal, Bangladesh, Maldives, and Bhutan.
+        </p>
+
+        <section style="margin-top: 32px; padding: 24px; background: #ffffff; border-radius: 16px; border: 1px solid #e2e8f0;">
+          <h2 style="font-size: 20px; font-weight: 700; color: #0c3c60; margin-bottom: 16px;">Frequently Asked Questions</h2>
+          <details style="margin-bottom: 12px; cursor: pointer;">
+            <summary style="font-weight: 600; color: #0f172a;">What is NAVIGATE by Rotaract South Asia MDIO?</summary>
+            <p style="margin-top: 8px; color: #475569; font-size: 14px; line-height: 1.5;">
+              NAVIGATE is an interactive walkthrough and resource guide portal created by Rotaract South Asia MDIO to guide Rotaractors through administrative workflows like My Rotary, district reporting, and leadership tools.
+            </p>
+          </details>
+          <details style="margin-bottom: 12px; cursor: pointer;">
+            <summary style="font-weight: 600; color: #0f172a;">How do interactive walkthroughs work on NAVIGATE?</summary>
+            <p style="margin-top: 8px; color: #475569; font-size: 14px; line-height: 1.5;">
+              Walkthroughs rehydrate recorded DOM snapshots in a sandboxed viewer, guiding users with spotlight target highlights, simulated typing, and step-by-step tooltip callouts.
+            </p>
+          </details>
+          <details style="margin-bottom: 12px; cursor: pointer;">
+            <summary style="font-weight: 600; color: #0f172a;">What countries does Rotaract South Asia MDIO serve?</summary>
+            <p style="margin-top: 8px; color: #475569; font-size: 14px; line-height: 1.5;">
+              Rotaract South Asia MDIO serves Rotaract districts across South Asian nations including India, Sri Lanka, Nepal, Bangladesh, Maldives, and Bhutan.
+            </p>
+          </details>
+        </section>
+      </main>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

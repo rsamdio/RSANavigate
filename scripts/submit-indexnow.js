@@ -73,6 +73,7 @@ async function discoverUrls() {
           const slugOrId = item.slug || item.id;
           if (slugOrId) {
             urls.add(`https://${HOST}/view/${slugOrId}`);
+            urls.add(`https://${HOST}/${slugOrId}`);
           }
         }
       }

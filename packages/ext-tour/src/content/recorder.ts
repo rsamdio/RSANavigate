@@ -1,19 +1,47 @@
-import { captureDOMSnapshot, DOMSnapshot } from '@serverless-tour/common';
+import {
+  captureDOMSnapshot,
+  DOMSnapshot,
+  APP_PRODUCTION_URL,
+  STUDIO_BRIDGE_MESSAGES,
+  EXTENSION_RUNTIME_MESSAGES,
+  EXTENSION_PROTOCOL_VERSION
+} from '@serverless-tour/common';
 
 let isRecordingActive = false;
 let currentDemoId: string | null = null;
 let recordedStepsCount = 0;
 let floatingWidgetEl: HTMLDivElement | null = null;
 
+function getProductionHostname(): string {
+  try {
+    return new URL(APP_PRODUCTION_URL).hostname;
+  } catch {
+    return '';
+  }
+}
+
+function isAllowedStudioHostname(): boolean {
+  const host = window.location.hostname.toLowerCase();
+  if (host === 'localhost' || host === '127.0.0.1') return true;
+  if (host === 'rsamdio.org' || host.endsWith('.rsamdio.org')) return true;
+  const prodHost = getProductionHostname();
+  return !!prodHost && host === prodHost.toLowerCase();
+}
+
 function isStudioPage() {
   const path = window.location.pathname;
-  return (
-    path.startsWith('/admin') ||
-    path.startsWith('/auth') ||
-    path.startsWith('/studio') ||
-    (window.location.hostname.includes('localhost') && window.location.port === '3000' && path.startsWith('/admin'))
-  );
+  return path.startsWith('/admin') || path.startsWith('/auth') || path.startsWith('/studio');
 }
+
+/**
+ * True only on Studio admin/auth routes on allowed hosts. Public player/vanity URLs
+ * must not activate the window.postMessage bridge (prevents same-origin spoofing).
+ */
+function isStudioBridgeHost(): boolean {
+  return isAllowedStudioHostname() && isStudioPage();
+}
+
+const IS_STUDIO_BRIDGE_HOST = isStudioBridgeHost();
 
 // Initialize and check storage
 chrome.storage.local.get(['activeTourSession'], (res) => {
@@ -28,7 +56,7 @@ chrome.storage.local.get(['activeTourSession'], (res) => {
 
 // Listen for status changes from background
 chrome.runtime.onMessage.addListener((message) => {
-  if (message.type === 'RECORDING_STATUS_CHANGED') {
+  if (message.type === EXTENSION_RUNTIME_MESSAGES.RECORDING_STATUS_CHANGED) {
     if (message.session && message.session.isRecording === true) {
       if (!isStudioPage()) {
         startInPageRecording(message.session.demoId, message.session.stepCount);
@@ -122,13 +150,13 @@ function injectFloatingWidget() {
 
   document.getElementById('navigate-finish-btn')?.addEventListener('click', (e) => {
     e.stopPropagation();
-    chrome.runtime.sendMessage({ type: 'STOP_RECORDING' });
+    chrome.runtime.sendMessage({ type: EXTENSION_RUNTIME_MESSAGES.STOP_RECORDING });
     stopInPageRecording();
   });
 
   document.getElementById('navigate-close-widget-btn')?.addEventListener('click', (e) => {
     e.stopPropagation();
-    chrome.runtime.sendMessage({ type: 'STOP_RECORDING' });
+    chrome.runtime.sendMessage({ type: EXTENSION_RUNTIME_MESSAGES.STOP_RECORDING });
     stopInPageRecording();
   });
 }
@@ -229,7 +257,7 @@ function showClickPulseOverlay(element: HTMLElement) {
 function recordStepSnapshot(snapshot: DOMSnapshot) {
   chrome.runtime.sendMessage(
     {
-      type: 'STEP_RECORDED',
+      type: EXTENSION_RUNTIME_MESSAGES.STEP_RECORDED,
       payload: {
         snapshot,
         demoId: currentDemoId
@@ -290,53 +318,74 @@ function handleSPAUpdate() {
 // ==============================================================================
 // Studio Web App Bridge: Allow NAVIGATE Studio to request recorded tour data
 // ==============================================================================
-window.addEventListener('message', (event) => {
-  if (event.data?.type === 'NAVIGATE_STUDIO_REQUEST_RECORDED_TOUR') {
-    const targetDemoId = event.data.demoId;
-    chrome.storage.local.get(['recordedTours'], (res) => {
-      const recordedTours = res.recordedTours || {};
-      if (targetDemoId && recordedTours[targetDemoId]) {
-        window.postMessage({
-          type: 'NAVIGATE_STUDIO_RECORDED_TOUR_RESPONSE',
-          demoId: targetDemoId,
-          isAppend: !!recordedTours[targetDemoId].isAppend,
-          tourData: recordedTours[targetDemoId]
-        }, '*');
-      }
-    });
-  }
+if (IS_STUDIO_BRIDGE_HOST) {
+  window.addEventListener('message', (event) => {
+    // Only accept messages posted by the page itself (not iframes / other windows), same-origin.
+    if (event.source !== window) return;
+    if (event.origin !== window.location.origin) return;
 
-  if (event.data?.type === 'NAVIGATE_STUDIO_CHECK_EXTENSION') {
-    window.postMessage({ type: 'NAVIGATE_EXTENSION_INSTALLED', version: '1.0.0' }, '*');
-  }
+    const data = event.data;
+    if (!data || typeof data.type !== 'string') return;
+    const replyOrigin = window.location.origin;
 
-  if (event.data?.type === 'NAVIGATE_STUDIO_SYNC_DEMOS' && Array.isArray(event.data.demos)) {
-    chrome.runtime.sendMessage({
-      type: 'SYNC_STUDIO_DEMOS',
-      demos: event.data.demos
-    }).catch(() => {});
-  }
+    if (data.type === STUDIO_BRIDGE_MESSAGES.REQUEST_RECORDED_TOUR) {
+      const targetDemoId = data.demoId;
+      if (typeof targetDemoId !== 'string' || !targetDemoId) return;
+      chrome.storage.local.get(['recordedTours'], (res) => {
+        const recordedTours = res.recordedTours || {};
+        if (recordedTours[targetDemoId]) {
+          window.postMessage({
+            type: STUDIO_BRIDGE_MESSAGES.RECORDED_TOUR_RESPONSE,
+            demoId: targetDemoId,
+            isAppend: !!recordedTours[targetDemoId].isAppend,
+            tourData: recordedTours[targetDemoId]
+          }, replyOrigin);
+        }
+      });
+    }
 
-  if (event.data?.type === 'NAVIGATE_STUDIO_ACTIVE_DEMO' && event.data.activeDemo) {
-    chrome.runtime.sendMessage({
-      type: 'SYNC_ACTIVE_STUDIO_DEMO',
-      activeDemo: event.data.activeDemo
-    }).catch(() => {});
-  }
+    if (data.type === STUDIO_BRIDGE_MESSAGES.CHECK_EXTENSION) {
+      window.postMessage({
+        type: STUDIO_BRIDGE_MESSAGES.EXTENSION_INSTALLED,
+        version: EXTENSION_PROTOCOL_VERSION
+      }, replyOrigin);
+    }
 
-  if (event.data?.type === 'NAVIGATE_START_RECORDING' || event.data?.type === 'START_RECORDING') {
-    chrome.runtime.sendMessage({
-      type: 'START_RECORDING',
-      demoId: event.data.demoId,
-      demoTitle: event.data.demoTitle,
-      isAppend: !!event.data.isAppend
-    }).catch(() => {});
-  }
-});
+    if (data.type === STUDIO_BRIDGE_MESSAGES.SYNC_DEMOS && Array.isArray(data.demos)) {
+      chrome.runtime.sendMessage({
+        type: EXTENSION_RUNTIME_MESSAGES.SYNC_STUDIO_DEMOS,
+        demos: data.demos
+      }).catch(() => {});
+    }
 
-// Listen for direct queries from popup
+    if (data.type === STUDIO_BRIDGE_MESSAGES.ACTIVE_DEMO && data.activeDemo) {
+      chrome.runtime.sendMessage({
+        type: EXTENSION_RUNTIME_MESSAGES.SYNC_ACTIVE_STUDIO_DEMO,
+        activeDemo: data.activeDemo
+      }).catch(() => {});
+    }
+
+    if (
+      data.type === STUDIO_BRIDGE_MESSAGES.START_RECORDING ||
+      data.type === STUDIO_BRIDGE_MESSAGES.LEGACY_START_RECORDING
+    ) {
+      chrome.runtime.sendMessage({
+        type: EXTENSION_RUNTIME_MESSAGES.START_RECORDING,
+        demoId: data.demoId,
+        demoTitle: data.demoTitle,
+        isAppend: !!data.isAppend
+      }).catch(() => {});
+    }
+  });
+}
+
+// Listen for direct queries from popup (Studio hosts only: the response is read from page localStorage)
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.type === 'GET_IN_PAGE_STUDIO_DEMOS') {
+  if (message.type === EXTENSION_RUNTIME_MESSAGES.GET_IN_PAGE_STUDIO_DEMOS) {
+    if (!IS_STUDIO_BRIDGE_HOST) {
+      sendResponse({ success: false });
+      return true;
+    }
     try {
       const cachedDemos = localStorage.getItem('navigate_studio_demos_cache');
       const cachedActive = localStorage.getItem('navigate_studio_active_demo_cache');
@@ -351,31 +400,36 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 // Auto-check local storage on load if on studio domain
-try {
-  const cachedDemos = localStorage.getItem('navigate_studio_demos_cache');
-  if (cachedDemos) {
-    const parsed = JSON.parse(cachedDemos);
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      chrome.runtime.sendMessage({
-        type: 'SYNC_STUDIO_DEMOS',
-        demos: parsed
-      }).catch(() => {});
+if (IS_STUDIO_BRIDGE_HOST) {
+  try {
+    const cachedDemos = localStorage.getItem('navigate_studio_demos_cache');
+    if (cachedDemos) {
+      const parsed = JSON.parse(cachedDemos);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        chrome.runtime.sendMessage({
+          type: EXTENSION_RUNTIME_MESSAGES.SYNC_STUDIO_DEMOS,
+          demos: parsed
+        }).catch(() => {});
+      }
     }
-  }
-  const cachedActive = localStorage.getItem('navigate_studio_active_demo_cache');
-  if (cachedActive) {
-    const parsed = JSON.parse(cachedActive);
-    if (parsed && parsed.id) {
-      chrome.runtime.sendMessage({
-        type: 'SYNC_ACTIVE_STUDIO_DEMO',
-        activeDemo: parsed
-      }).catch(() => {});
+    const cachedActive = localStorage.getItem('navigate_studio_active_demo_cache');
+    if (cachedActive) {
+      const parsed = JSON.parse(cachedActive);
+      if (parsed && parsed.id) {
+        chrome.runtime.sendMessage({
+          type: EXTENSION_RUNTIME_MESSAGES.SYNC_ACTIVE_STUDIO_DEMO,
+          activeDemo: parsed
+        }).catch(() => {});
+      }
     }
-  }
-} catch (e) {}
+  } catch (e) {}
+}
 
 // If current tab is NAVIGATE Studio with a recorded demo, auto-sync IndexedDB
-if (window.location.pathname.includes('/admin/editor/') || window.location.search.includes('source=extension')) {
+if (
+  IS_STUDIO_BRIDGE_HOST &&
+  (window.location.pathname.includes('/admin/editor/') || window.location.search.includes('source=extension'))
+) {
   const match = window.location.pathname.match(/\/admin\/editor\/([^/?#]+)/);
   const demoIdFromUrl = match ? match[1] : null;
   if (demoIdFromUrl) {
@@ -419,11 +473,11 @@ if (window.location.pathname.includes('/admin/editor/') || window.location.searc
 
               tx.oncomplete = () => {
                 window.postMessage({
-                  type: 'NAVIGATE_STUDIO_RECORDED_TOUR_RESPONSE',
+                  type: STUDIO_BRIDGE_MESSAGES.RECORDED_TOUR_RESPONSE,
                   demoId: demoIdFromUrl,
                   isAppend: !!tour.isAppend,
                   tourData: { demo: finalDemo, steps: finalSteps, snapshots: tour.snapshots }
-                }, '*');
+                }, window.location.origin);
                 window.dispatchEvent(new CustomEvent('navigate-tour-ready', { detail: { demoId: demoIdFromUrl } }));
               };
             };

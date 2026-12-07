@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>NAVIGATE | Rotaract South Asia MDIO</title>
+    <link>https://navigate.rsamdio.org/</link>
+    <description>Interactive step-by-step walkthroughs and visual onboarding guides for Rotaract leaders across South Asia.</description>
+    <language>en-us</language>
+    <lastBuildDate>Sun, 13 Sep 2026 04:46:13 GMT</lastBuildDate>
+    <atom:link href="https://navigate.rsamdio.org/feed.xml" rel="self" type="application/rss+xml"/>
+  </channel>
+</rss>

@@ -248,10 +248,10 @@ export function collectDocumentStyles(): { styles: string[]; externalStylesheetU
   }
 
   // Also scan <link rel="stylesheet"> tags in case they weren't in document.styleSheets
-  const linkEls = document.querySelectorAll('link[rel="stylesheet"]');
+  const linkEls = document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]');
   linkEls.forEach((link) => {
-    const href = link.getAttribute('href');
-    if (href && href.startsWith('http') && !externalStylesheetUrls.includes(href)) {
+    const href = link.href || link.getAttribute('href');
+    if (href && (href.startsWith('http://') || href.startsWith('https://')) && !externalStylesheetUrls.includes(href)) {
       // Check if we already captured its rules
       const alreadyCaptured = Array.from(document.styleSheets).some((sheet) => {
         if (sheet.href === href) {
@@ -268,11 +268,37 @@ export function collectDocumentStyles(): { styles: string[]; externalStylesheetU
   return { styles, externalStylesheetUrls };
 }
 
+/** Separate attrs so input index 0 never collides with image index 0 on the clone. */
+const CAPTURE_INPUT_PAIR_ATTR = 'data-navigate-cap-input';
+const CAPTURE_IMG_PAIR_ATTR = 'data-navigate-cap-img';
+
+function tagLiveElementsForPairing(selector: string, attr: string): void {
+  document.querySelectorAll(selector).forEach((el, idx) => {
+    el.setAttribute(attr, String(idx));
+  });
+}
+
+function clearLivePairingTags(selector: string, attr: string): void {
+  document.querySelectorAll(selector).forEach((el) => {
+    el.removeAttribute(attr);
+  });
+}
+
 /**
  * Serialize the active DOM into a clean, rehydratable snapshot string
  */
 export function serializeDOM(options: CaptureOptions = {}): { html: string; styles: string[]; externalStylesheetUrls: string[] } {
-  const docClone = document.documentElement.cloneNode(true) as HTMLElement;
+  // Tag live nodes before clone so pairing survives widget/tracking removals on the clone
+  tagLiveElementsForPairing('input, textarea, select', CAPTURE_INPUT_PAIR_ATTR);
+  tagLiveElementsForPairing('img', CAPTURE_IMG_PAIR_ATTR);
+
+  let docClone: HTMLElement;
+  try {
+    docClone = document.documentElement.cloneNode(true) as HTMLElement;
+  } finally {
+    clearLivePairingTags('input, textarea, select', CAPTURE_INPUT_PAIR_ATTR);
+    clearLivePairingTags('img', CAPTURE_IMG_PAIR_ATTR);
+  }
 
   // 0. Remove NAVIGATE extension recording widgets & floating overlays
   const recorderWidgets = docClone.querySelectorAll(
@@ -320,18 +346,18 @@ export function serializeDOM(options: CaptureOptions = {}): { html: string; styl
   );
   trackingImgs.forEach((el) => el.remove());
 
-  // 2. Preserve form control values in attributes
+  // 2. Preserve form control values in attributes (pair by input-only attr; scrub password/hidden)
   const originalInputs = document.querySelectorAll('input, textarea, select');
-  const clonedInputs = docClone.querySelectorAll('input, textarea, select');
-
   originalInputs.forEach((orig, idx) => {
-    const clone = clonedInputs[idx];
+    const clone = docClone.querySelector(`[${CAPTURE_INPUT_PAIR_ATTR}="${idx}"]`);
     if (!clone) return;
 
     if (orig instanceof HTMLInputElement) {
       if (orig.type === 'checkbox' || orig.type === 'radio') {
         if (orig.checked) clone.setAttribute('checked', 'checked');
         else clone.removeAttribute('checked');
+      } else if (orig.type === 'password' || orig.type === 'hidden') {
+        clone.setAttribute('value', '');
       } else {
         clone.setAttribute('value', orig.value);
       }
@@ -340,17 +366,18 @@ export function serializeDOM(options: CaptureOptions = {}): { html: string; styl
     } else if (orig instanceof HTMLSelectElement) {
       clone.setAttribute('value', orig.value);
     }
+    clone.removeAttribute(CAPTURE_INPUT_PAIR_ATTR);
   });
 
   // 3. Inline images as data URLs with intelligent downscaling and 500KB per-snapshot budget
   let totalInlinedImageBytes = 0;
   const MAX_INLINED_IMAGE_BUDGET = 500 * 1024; // 500 KB aggregate limit per snapshot
   const originalImages = document.querySelectorAll('img');
-  const clonedImages = docClone.querySelectorAll('img');
 
   originalImages.forEach((orig, idx) => {
-    const clone = clonedImages[idx];
+    const clone = docClone.querySelector(`img[${CAPTURE_IMG_PAIR_ATTR}="${idx}"]`) as HTMLImageElement | null;
     if (!clone) return;
+    clone.removeAttribute(CAPTURE_IMG_PAIR_ATTR);
 
     if (
       orig.src &&
@@ -389,6 +416,12 @@ export function serializeDOM(options: CaptureOptions = {}): { html: string; styl
     }
   });
 
+  // Strip any leftover pairing attrs (unmatched nodes after widget/tracking removal)
+  docClone.querySelectorAll(`[${CAPTURE_INPUT_PAIR_ATTR}], [${CAPTURE_IMG_PAIR_ATTR}]`).forEach((el) => {
+    el.removeAttribute(CAPTURE_INPUT_PAIR_ATTR);
+    el.removeAttribute(CAPTURE_IMG_PAIR_ATTR);
+  });
+
   // 4. Inline canvas elements as image data URLs
   if (options.captureCanvas !== false) {
     const originalCanvases = document.querySelectorAll('canvas');
@@ -414,7 +447,7 @@ export function serializeDOM(options: CaptureOptions = {}): { html: string; styl
   metaCSPs.forEach((el) => el.remove());
 
   // 6. Resolve any remaining relative URLs (images, links, svgs) to absolute URLs
-  const baseHref = window.location.origin;
+  const baseHref = typeof document !== 'undefined' && document.baseURI ? document.baseURI : (typeof window !== 'undefined' ? window.location.href : '');
   const elementsWithSrc = docClone.querySelectorAll('[src]');
   elementsWithSrc.forEach((el) => {
     const src = el.getAttribute('src');
@@ -497,7 +530,15 @@ export function captureDOMSnapshot(
     const attributes: Record<string, string> = {};
     for (let i = 0; i < targetElement.attributes.length; i++) {
       const attr = targetElement.attributes[i];
+      if (attr.name === CAPTURE_INPUT_PAIR_ATTR || attr.name === CAPTURE_IMG_PAIR_ATTR) continue;
       attributes[attr.name] = attr.value;
+    }
+    // Never persist password/hidden field values into snapshot metadata
+    if (
+      targetElement instanceof HTMLInputElement &&
+      (targetElement.type === 'password' || targetElement.type === 'hidden')
+    ) {
+      delete attributes.value;
     }
 
     clickedElement = {

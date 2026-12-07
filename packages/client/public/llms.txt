@@ -4,7 +4,9 @@
 
 ## Organization & Mission
 - **Publisher**: Rotaract South Asia Multi-District Information Organization (RSA MDIO)
+- **Parent Entity**: Rotary International (https://www.rotary.org | Wikidata: Q131346)
 - **Official Website**: https://rsamdio.org/
+- **Geographic Coverage**: India, Sri Lanka, Nepal, Bangladesh, Maldives, Bhutan
 - **Social Handles**:
   - X (Twitter): https://x.com/rsa_mdio (@rsa_mdio)
   - Instagram: https://www.instagram.com/rsamdio/
@@ -13,12 +15,17 @@
   - YouTube: https://www.youtube.com/@rsamdio
 
 ## Core Features
-- **Zero-Database Public Playback**: Guides are rendered via Cloudflare R2 Edge CDN with zero tracking and ultra-low latency.
-- **Interactive Walkthroughs**: Live DOM rehydration with dynamic tooltips, animated step indicators, simulated typing, and element target spotlights.
-- **Administrative Training**: Guides covering My Rotary, club officer reporting, district goals, invoice downloads, and leadership tools.
+- **Zero-Database Public Playback**: Guides are rendered statically via Cloudflare R2 Edge CDN with zero tracking and ultra-low latency ($0.00 public compute cost).
+- **Interactive Walkthroughs**: Live sandboxed DOM rehydration with dynamic tooltips, animated step indicators, simulated input typing, and element target spotlights.
+- **Administrative Training**: Interactive guides covering My Rotary, club officer reporting, district goals, membership tracking, and leadership tools.
+- **Dual LLM Knowledge Base**: Complete machine-readable repository available at https://navigate.rsamdio.org/llms-full.txt.
 
 ## Key Links & Reference
 - **Public Showcase Directory**: https://navigate.rsamdio.org/
+- **Comprehensive LLM Knowledge Base**: https://navigate.rsamdio.org/llms-full.txt
+- **RSS 2.0 Feed**: https://navigate.rsamdio.org/feed.xml
+- **Sitemap**: https://navigate.rsamdio.org/sitemap.xml
+- **OpenSearch Description**: https://navigate.rsamdio.org/opensearch.xml
 - **Privacy Policy**: https://navigate.rsamdio.org/privacy
 - **Terms of Service**: https://navigate.rsamdio.org/terms
 - **Official MDIO Hub**: https://rsamdio.org/

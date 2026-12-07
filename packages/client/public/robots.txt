@@ -6,11 +6,14 @@ Allow: /
 Disallow: /admin/
 Disallow: /admin/*
 
-# AI Search & LLM Crawlers (Generative Engine Optimization)
+# AI Search & LLM Crawlers (Generative Engine Optimization & LLM Discovery)
 User-agent: GPTBot
 Allow: /
 
 User-agent: ChatGPT-User
+Allow: /
+
+User-agent: OAI-SearchBot
 Allow: /
 
 User-agent: ClaudeBot
@@ -28,8 +31,32 @@ Allow: /
 User-agent: Applebot
 Allow: /
 
+User-agent: Amazonbot
+Allow: /
+
+User-agent: meta-externalagent
+Allow: /
+
+User-agent: cohere-ai
+Allow: /
+
 User-agent: Bingbot
 Allow: /
 
-# Canonical Sitemap
+User-agent: DuckDuckBot
+Allow: /
+
+User-agent: YandexBot
+Allow: /
+
+User-agent: Baiduspider
+Allow: /
+
+# LLM Machine-Readable Knowledge Protocol
+# https://llmstxt.org/
+Allow: /llms.txt
+Allow: /llms-full.txt
+Allow: /feed.xml
+
+# Canonical Sitemaps & Feeds
 Sitemap: https://navigate.rsamdio.org/sitemap.xml

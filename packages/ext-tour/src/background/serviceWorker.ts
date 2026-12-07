@@ -1,4 +1,12 @@
-import { uploadDOMSnapshotToR2, R2Config, DOMSnapshot, DemoDocument, StepDocument, APP_PRODUCTION_URL } from '@serverless-tour/common';
+import {
+  DOMSnapshot,
+  DemoDocument,
+  StepDocument,
+  APP_PRODUCTION_URL,
+  STUDIO_BRIDGE_MESSAGES,
+  EXTENSION_RUNTIME_MESSAGES,
+  RECORDED_TOUR_PRUNE_GRACE_MS
+} from '@serverless-tour/common';
 
 interface RecordingSession {
   isRecording: boolean;
@@ -22,8 +30,51 @@ let session: RecordingSession = {
   snapshots: {}
 };
 
-// Startup: Restore active session & purge stale/ghost test recordings
-chrome.storage.local.get(['activeTourSession', 'studioDemos', 'recordedTours'], (res) => {
+/**
+ * Timestamp (ms) of the last known write to a recorded tour; 0 if unknown.
+ */
+function getTourTimestamp(tour: any): number {
+  return Math.max(
+    Number(tour?.savedAt) || 0,
+    Number(tour?.demo?.updatedAt) || 0,
+    Number(tour?.demo?.createdAt) || 0
+  );
+}
+
+/**
+ * Conservative pruning of recordedTours. Only called when Studio SYNC provides an explicit,
+ * non-empty allowlist of demo IDs. A tour is pruned only if ALL hold:
+ *  - not in the allowlist
+ *  - not the active recording session
+ *  - has a known timestamp older than the grace window (15 min)
+ *  - if it is a `demo_rec_` recording, it is also a confirmed ghost (zero steps)
+ */
+function pruneRecordedTours(
+  recordedTours: Record<string, any>,
+  allowlist: Set<string>,
+  activeDemoIds: Set<string>,
+  now: number = Date.now()
+): Record<string, any> {
+  const pruned: Record<string, any> = {};
+  for (const [id, tour] of Object.entries(recordedTours)) {
+    const keep = (): boolean => {
+      if (allowlist.has(id)) return true;
+      if (activeDemoIds.has(id)) return true;
+      const ts = getTourTimestamp(tour);
+      if (!ts || now - ts < RECORDED_TOUR_PRUNE_GRACE_MS) return true;
+      if (id.startsWith('demo_rec_')) {
+        const isConfirmedGhost = !Array.isArray(tour?.steps) || tour.steps.length === 0;
+        if (!isConfirmedGhost) return true;
+      }
+      return false;
+    };
+    if (keep()) pruned[id] = tour;
+  }
+  return pruned;
+}
+
+// Startup: Restore active session (recorded tours are never pruned on startup)
+chrome.storage.local.get(['activeTourSession'], (res) => {
   if (res.activeTourSession && res.activeTourSession.isRecording) {
     session = {
       ...session,
@@ -44,53 +95,44 @@ chrome.storage.local.get(['activeTourSession', 'studioDemos', 'recordedTours'], 
     };
     chrome.storage.local.set({ activeTourSession: null });
   }
-
-  // Purge any orphaned legacy recordings
-  const studioDemos = Array.isArray(res.studioDemos) ? res.studioDemos : [];
-  const validIds = new Set(studioDemos.map((d: any) => d.id));
-  const recordedTours = res.recordedTours || {};
-  const cleanTours: Record<string, any> = {};
-
-  for (const [id, tour] of Object.entries(recordedTours)) {
-    if (validIds.has(id)) {
-      cleanTours[id] = tour;
-    }
-  }
-  chrome.storage.local.set({ recordedTours: cleanTours });
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.type === 'GET_RECORDING_STATE') {
+  if (message.type === EXTENSION_RUNTIME_MESSAGES.GET_RECORDING_STATE) {
     chrome.storage.local.get(['activeTourSession'], (res) => {
       sendResponse({ session: res.activeTourSession || session });
     });
     return true;
   }
 
-  if (message.type === 'SYNC_STUDIO_DEMOS') {
+  if (message.type === EXTENSION_RUNTIME_MESSAGES.SYNC_STUDIO_DEMOS) {
     const demos = Array.isArray(message.demos) ? message.demos : [];
-    const validDemoIds = new Set(demos.map((d: any) => d.id));
+    const validDemoIds = new Set<string>(
+      demos.map((d: any) => d?.id).filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
+    );
 
-    chrome.storage.local.get(['recordedTours'], (res) => {
+    chrome.storage.local.get(['recordedTours', 'activeTourSession'], (res) => {
       const recordedTours = res.recordedTours || {};
-      const prunedTours: Record<string, any> = {};
-      for (const [id, tour] of Object.entries(recordedTours)) {
-        if (validDemoIds.has(id)) {
-          prunedTours[id] = tour;
-        }
-      }
+      const activeDemoIds = new Set<string>();
+      if (res.activeTourSession?.demoId) activeDemoIds.add(res.activeTourSession.demoId);
+      if (session.isRecording && session.demoId) activeDemoIds.add(session.demoId);
+
+      // Only prune when Studio supplied an explicit, non-empty allowlist.
+      const nextTours = validDemoIds.size > 0
+        ? pruneRecordedTours(recordedTours, validDemoIds, activeDemoIds)
+        : recordedTours;
 
       chrome.storage.local.set({
         studioDemos: demos,
-        recordedTours: prunedTours
+        recordedTours: nextTours
       });
       sendResponse({ success: true, count: demos.length });
     });
     return true;
   }
 
-  if (message.type === 'CLEAR_GHOST_RECORDINGS') {
-    chrome.storage.local.get(['studioDemos'], (res) => {
+  if (message.type === EXTENSION_RUNTIME_MESSAGES.CLEAR_GHOST_RECORDINGS) {
+    chrome.storage.local.get(['studioDemos', 'recordedTours', 'activeTourSession'], (res) => {
       const studioDemos = Array.isArray(res.studioDemos) ? res.studioDemos : [];
       const cleanStudioDemos = studioDemos.filter(
         (t: any) =>
@@ -98,8 +140,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           !t.title.startsWith('New Web Recording') &&
           !t.title.startsWith('New Walkthrough')
       );
+      // Only drop confirmed ghosts (no steps), never active or recently saved tours.
+      const activeDemoId = res.activeTourSession?.demoId || (session.isRecording ? session.demoId : null);
+      const now = Date.now();
+      const cleanTours: Record<string, any> = {};
+      for (const [id, tour] of Object.entries<any>(res.recordedTours || {})) {
+        const ts = getTourTimestamp(tour);
+        const hasSteps = Array.isArray(tour?.steps) && tour.steps.length > 0;
+        const isProtected = id === activeDemoId || hasSteps || !ts || now - ts < RECORDED_TOUR_PRUNE_GRACE_MS;
+        if (isProtected) cleanTours[id] = tour;
+      }
       chrome.storage.local.set({
-        recordedTours: {},
+        recordedTours: cleanTours,
         studioDemos: cleanStudioDemos
       });
       sendResponse({ success: true, count: cleanStudioDemos.length });
@@ -107,7 +159,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.type === 'SYNC_ACTIVE_STUDIO_DEMO') {
+  if (message.type === EXTENSION_RUNTIME_MESSAGES.SYNC_ACTIVE_STUDIO_DEMO) {
     if (message.activeDemo) {
       chrome.storage.local.set({ activeStudioDemo: message.activeDemo });
     }
@@ -115,7 +167,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.type === 'LIST_RECORDED_DEMOS') {
+  if (message.type === EXTENSION_RUNTIME_MESSAGES.LIST_RECORDED_DEMOS) {
     chrome.storage.local.get(['studioDemos', 'recordedTours', 'activeStudioDemo'], (res) => {
       const studioDemos = Array.isArray(res.studioDemos) ? res.studioDemos : [];
       const recordedTours = res.recordedTours || {};
@@ -155,7 +207,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.type === 'START_RECORDING') {
+  if (message.type === EXTENSION_RUNTIME_MESSAGES.START_RECORDING) {
     const demoId = message.demoId || `demo_rec_${Date.now().toString(36)}`;
     const title = message.demoTitle || 'My Rotary Walkthrough';
     const isAppend = message.isAppend || false;
@@ -188,7 +240,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       chrome.tabs.query({ active: true, currentWindow: true }, (activeTabs) => {
         const activeTab = activeTabs && activeTabs[0];
         if (activeTab && activeTab.id && activeTab.url && !activeTab.url.startsWith('chrome://') && !activeTab.url.startsWith('chrome-extension://')) {
-          chrome.tabs.sendMessage(activeTab.id, { type: 'RECORDING_STATUS_CHANGED', session }).catch(() => {
+          chrome.tabs.sendMessage(activeTab.id, { type: EXTENSION_RUNTIME_MESSAGES.RECORDING_STATUS_CHANGED, session }).catch(() => {
             // Content script was not initialized on this tab; inject it dynamically
             if (activeTab.id) {
               chrome.scripting.executeScript({
@@ -196,7 +248,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 files: ['contentScript.js']
               }).then(() => {
                 if (activeTab.id) {
-                  chrome.tabs.sendMessage(activeTab.id, { type: 'RECORDING_STATUS_CHANGED', session }).catch(() => {});
+                  chrome.tabs.sendMessage(activeTab.id, { type: EXTENSION_RUNTIME_MESSAGES.RECORDING_STATUS_CHANGED, session }).catch(() => {});
                 }
               }).catch(() => {});
             }
@@ -208,7 +260,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       chrome.tabs.query({}, (tabs) => {
         tabs.forEach((tab) => {
           if (tab.id && tab.url && !tab.url.startsWith('chrome://') && !tab.url.startsWith('chrome-extension://')) {
-            chrome.tabs.sendMessage(tab.id, { type: 'RECORDING_STATUS_CHANGED', session }).catch(() => {});
+            chrome.tabs.sendMessage(tab.id, { type: EXTENSION_RUNTIME_MESSAGES.RECORDING_STATUS_CHANGED, session }).catch(() => {});
           }
         });
       });
@@ -218,8 +270,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.type === 'STEP_RECORDED') {
-    const { snapshot, r2Config } = message.payload as { snapshot: DOMSnapshot; r2Config?: R2Config };
+  if (message.type === EXTENSION_RUNTIME_MESSAGES.STEP_RECORDED) {
+    const { snapshot } = message.payload as { snapshot: DOMSnapshot };
     if (!snapshot) {
       sendResponse({ success: false });
       return true;
@@ -288,32 +340,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       chrome.tabs.query({}, (tabs) => {
         tabs.forEach((tab) => {
           if (tab.id) {
-            chrome.tabs.sendMessage(tab.id, { type: 'RECORDING_STATUS_CHANGED', session: currentSession }).catch(() => {});
+            chrome.tabs.sendMessage(tab.id, { type: EXTENSION_RUNTIME_MESSAGES.RECORDING_STATUS_CHANGED, session: currentSession }).catch(() => {});
           }
         });
       });
-
-      if (r2Config && currentSession.demoId) {
-        uploadDOMSnapshotToR2(r2Config, currentSession.demoId, stepId, snapshot)
-          .then((uploadedUrl) => {
-            newStep.snapshotUrl = uploadedUrl;
-            sendResponse({ success: true, stepCount: displayStepNumber });
-          })
-          .catch(() => {
-            sendResponse({ success: true, stepCount: displayStepNumber });
-          });
-        return;
-      }
 
       sendResponse({ success: true, stepCount: displayStepNumber });
     });
     return true;
   }
 
-  if (message.type === 'STOP_RECORDING') {
+  if (message.type === EXTENSION_RUNTIME_MESSAGES.STOP_RECORDING) {
     chrome.storage.local.get(['activeTourSession', 'recordedTours'], (res) => {
       const activeSession = res.activeTourSession || session;
       const recordedTours = res.recordedTours || {};
+      let stopArgs: {
+        demoId: string;
+        demo: DemoDocument;
+        steps: StepDocument[];
+        snapshots: Record<string, DOMSnapshot>;
+        isAppend: boolean;
+      } | null = null;
 
       if (activeSession && activeSession.demoId && activeSession.steps?.length > 0) {
         const isAppend = !!activeSession.isAppend;
@@ -346,11 +393,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           demo: finishedDemo,
           steps: mergedSteps,
           snapshots: mergedSnapshots,
-          isAppend
+          isAppend,
+          savedAt: Date.now()
         };
 
-        // Open studio with merged data
-        openStudioWithRecordedData(activeSession.demoId, finishedDemo, activeSession.steps, activeSession.snapshots, isAppend);
+        stopArgs = {
+          demoId: activeSession.demoId,
+          demo: finishedDemo,
+          steps: activeSession.steps,
+          snapshots: activeSession.snapshots,
+          isAppend
+        };
       }
 
       // Reset in-memory session and explicitly clear activeTourSession in storage
@@ -364,18 +417,40 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         steps: [],
         snapshots: {}
       };
-      chrome.storage.local.set({ recordedTours, activeTourSession: null });
+      const finalSession = session;
 
-      // Notify all tabs that recording has completely stopped
-      chrome.tabs.query({}, (tabs) => {
-        tabs.forEach((tab) => {
-          if (tab.id) {
-            chrome.tabs.sendMessage(tab.id, { type: 'RECORDING_STATUS_CHANGED', session }).catch(() => {});
-          }
+      // Persist first so the Studio tab's content script can read the recorded tour immediately.
+      chrome.storage.local.set({ recordedTours, activeTourSession: null }, () => {
+        // Notify all tabs that recording has completely stopped
+        chrome.tabs.query({}, (tabs) => {
+          tabs.forEach((tab) => {
+            if (tab.id) {
+              chrome.tabs.sendMessage(tab.id, { type: EXTENSION_RUNTIME_MESSAGES.RECORDING_STATUS_CHANGED, session: finalSession }).catch(() => {});
+            }
+          });
+        });
+
+        if (!stopArgs) {
+          sendResponse({ success: true, session: finalSession, openedStudio: false });
+          return;
+        }
+
+        // Open Studio and report the tab id so the popup does not open a second one.
+        openStudioWithRecordedData(
+          stopArgs.demoId,
+          stopArgs.demo,
+          stopArgs.steps,
+          stopArgs.snapshots,
+          stopArgs.isAppend
+        ).then((studioTabId) => {
+          sendResponse({
+            success: true,
+            session: finalSession,
+            openedStudio: studioTabId !== null,
+            studioTabId
+          });
         });
       });
-
-      sendResponse({ success: true, session });
     });
     return true;
   }
@@ -383,7 +458,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 // Support direct query from the Studio Web App via externally_connectable
 chrome.runtime.onMessageExternal?.addListener((message, sender, sendResponse) => {
-  if (message.type === 'GET_RECORDED_DEMO') {
+  if (message.type === EXTENSION_RUNTIME_MESSAGES.GET_RECORDED_DEMO) {
     const requestedId = message.demoId;
     chrome.storage.local.get(['recordedTours'], (res) => {
       const recordedTours = res.recordedTours || {};
@@ -398,7 +473,7 @@ chrome.runtime.onMessageExternal?.addListener((message, sender, sendResponse) =>
     return true; // Async sendResponse
   }
 
-  if (message.type === 'LIST_RECORDED_DEMOS') {
+  if (message.type === EXTENSION_RUNTIME_MESSAGES.LIST_RECORDED_DEMOS) {
     chrome.storage.local.get(['recordedTours'], (res) => {
       const recordedTours = res.recordedTours || {};
       sendResponse({ success: true, tours: Object.keys(recordedTours) });
@@ -414,16 +489,27 @@ function openStudioWithRecordedData(
   steps: StepDocument[],
   snapshots: Record<string, DOMSnapshot>,
   isAppend: boolean = false
-) {
-  chrome.tabs.query({ url: ['*://localhost:*/*', '*://127.0.0.1:*/*', '*://*.web.app/*', '*://*.rotaractsouthasia.org/*'] }, (tabs) => {
+): Promise<number | null> {
+  return new Promise<number | null>((resolveTabId) => {
+  chrome.tabs.query({
+    url: [
+      '*://localhost:*/admin*',
+      '*://127.0.0.1:*/admin*',
+      '*://navigate.rsamdio.org/admin*',
+      '*://*.rsamdio.org/admin*'
+    ]
+  }, (tabs) => {
     let baseUrl = (import.meta.env.VITE_STUDIO_URL as string) || APP_PRODUCTION_URL;
-    const activeStudioTab = tabs.find(
-      (t) =>
-        t.url &&
-        (t.url.includes('/admin') ||
-          t.url.includes('localhost:') ||
-          t.url.includes('127.0.0.1:'))
-    );
+    // Only reuse a real Studio /admin tab — never a public player or unrelated localhost page
+    const activeStudioTab = tabs.find((t) => {
+      if (!t.url) return false;
+      try {
+        const u = new URL(t.url);
+        return u.pathname.startsWith('/admin');
+      } catch {
+        return false;
+      }
+    });
     if (activeStudioTab && activeStudioTab.url) {
       try {
         const u = new URL(activeStudioTab.url);
@@ -433,7 +519,11 @@ function openStudioWithRecordedData(
     const targetUrl = `${baseUrl}/admin/editor/${demoId}?source=extension`;
 
     chrome.tabs.create({ url: targetUrl }, (tab) => {
-      if (!tab.id) return;
+      if (!tab || !tab.id) {
+        resolveTabId(null);
+        return;
+      }
+      resolveTabId(tab.id);
 
       const listener = (tabId: number, info: chrome.tabs.TabChangeInfo) => {
         if (tabId === tab.id && info.status === 'complete') {
@@ -441,7 +531,7 @@ function openStudioWithRecordedData(
 
           chrome.scripting.executeScript({
             target: { tabId: tab.id },
-            func: (dId: string, dDoc: any, sList: any, sMap: any, appendMode: boolean) => {
+            func: (dId: string, dDoc: any, sList: any, sMap: any, appendMode: boolean, responseType: string) => {
             // 1. Merge into localStorage without wiping existing steps
             try {
               const DEMOS_KEY = 'serverless_tour_demos_db';
@@ -460,11 +550,23 @@ function openStudioWithRecordedData(
               }
 
               const existingDemo = demos[dId];
+              const existingAuthor = existingDemo?.authorId;
+              const canClaim =
+                !existingAuthor ||
+                existingAuthor === 'local_creator' ||
+                existingAuthor === 'creator';
               const finalDemo = {
                 ...(existingDemo || dDoc),
                 id: dId,
                 title: existingDemo?.title || dDoc?.title || 'Interactive Walkthrough',
                 description: existingDemo?.description || dDoc?.description,
+                // Preserve real ownership; only claim placeholder authors
+                authorId: canClaim
+                  ? existingAuthor || dDoc?.authorId || 'local_creator'
+                  : existingAuthor,
+                authorEmail: canClaim
+                  ? existingDemo?.authorEmail || dDoc?.authorEmail || ''
+                  : existingDemo?.authorEmail || '',
                 stepOrder: finalSteps.map((s: any) => s.id),
                 updatedAt: Date.now()
               };
@@ -519,11 +621,11 @@ function openStudioWithRecordedData(
 
                   tx.oncomplete = () => {
                     window.postMessage({
-                      type: 'NAVIGATE_STUDIO_RECORDED_TOUR_RESPONSE',
+                      type: responseType,
                       demoId: dId,
                       isAppend: appendMode,
                       tourData: { demo: finalDemo, steps: sList, snapshots: sMap }
-                    }, '*');
+                    }, window.location.origin);
                     window.dispatchEvent(new CustomEvent('navigate-tour-ready', { detail: { demoId: dId } }));
                   };
                 };
@@ -532,12 +634,13 @@ function openStudioWithRecordedData(
               }
             };
           },
-          args: [demoId, demo, steps, snapshots, isAppend]
+          args: [demoId, demo, steps, snapshots, isAppend, STUDIO_BRIDGE_MESSAGES.RECORDED_TOUR_RESPONSE]
         }).catch((err) => console.warn('Script injection notice:', err));
       }
     };
 
     chrome.tabs.onUpdated.addListener(listener);
     });
+  });
   });
 }

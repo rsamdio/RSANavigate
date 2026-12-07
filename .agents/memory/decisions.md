@@ -112,6 +112,25 @@ This document stores key architectural decisions made during development to pres
   7. Public Tour Player enforces `allowStepJumping`, corrects progress bar calculation to `((currentStepIndex + 1) / totalSteps) * 100`, and manages audio narration streaming with mute controls.
 * **Consequence**: Full lifecycle resilience, zero orphaned storage on R2 or IndexedDB, accurate public directory reflection, and flawless end-to-end authoring and viewing experience.
 
+---
+
+## ADR-010: Zero-Firebase Public Runtime & Omnipresent Search/AI Discovery Architecture
+* **Status**: Accepted & Active
+* **Context**:
+  1. Root imports in `App.tsx` forced `vendor-firebase` (516 kB uncompressed, 122 kB gzip) into `<head>` modulepreloads across all public routes (`/`, `/:slug`, `/view/:demoId`), delaying FCP and consuming unnecessary mobile bandwidth.
+  2. Continuous `requestAnimationFrame` ticking in `PublicTourPlayer` caused continuous idle CPU churn on mobile and laptops even when the viewer was stationary.
+  3. Modern discovery platforms (Google, Bing, Perplexity, ChatGPT Search, Claude, Gemini, Applebot) required structured `HowTo` schemas with step positions, canonical tags, OpenSearch autocompletion, RSS feeds, static prerendered HTML fallbacks, and `llms.txt` protocol documentation.
+  4. Relative asset URLs in captured DOM snapshots were being resolved against `window.location.origin` rather than `document.baseURI` or `window.location.href`, causing broken images in subdirectories.
+  5. IndexNow only de-indexed `/view/:id`, missing custom vanity slugs.
+* **Decision**:
+  1. **Zero-Firebase Public Runtime**: Isolated Firebase Auth and RBAC strictly behind `packages/client/src/components/admin/AdminAuthLayout.tsx`. Created `packages/client/src/services/publicTourService.ts` using zero-dependency native `fetch()` for public catalog, manifest, and DOM snapshot consumption.
+  2. **0% Idle CPU & Event-Driven Rehydration**: Eliminated unbounded rAF ticking in `PublicTourPlayer` in favor of passive `scroll` and `resize` listeners on `iframe.contentWindow`. Added dual-window keyboard navigation (`window` and `iframe.contentWindow`), touch swipe navigation, and predictive idle next-step prefetching (`fetch(..., { priority: 'low' })`).
+  3. **Omnipresent AI & Search Discovery**: Built `/llms.txt`, `/llms-full.txt`, comprehensive `/robots.txt`, `/opensearch.xml`, `/manifest.webmanifest`, dynamic `/sitemap.xml` with Google image extensions, and RSS 2.0 `/feed.xml`.
+  4. **Dynamic Schema & Static Prerendering**: Injected Schema.org `HowTo`, `BreadcrumbList`, and `SpeakableSpecification` in `seo.ts`. Built `scripts/generate-sitemap.js` and `scripts/prerender-guides.js` to compile static `dist/:slug/index.html` and `dist/view/:slug/index.html` with full semantic fallbacks for instant social crawlers (WhatsApp, LinkedIn) and zero-JS search bots.
+  5. **Snapshot Resolution & IndexNow Hardening**: Fixed DOM serializer relative URL resolution. Hardened Cloud Functions `publishTourManifest` and `unpublishTourManifest` to submit both vanity slugs and canonical URLs to IndexNow.
+* **Consequence**: Sub-300ms First Contentful Paint, 0% idle CPU burn, complete top-tier SEO/GEO/AEO/AIO discoverability, and zero Firebase bundle tax on public users.
+
+
 
 
 

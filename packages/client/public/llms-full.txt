@@ -1,0 +1,100 @@
+# NAVIGATE by Rotaract South Asia MDIO — Complete LLM Knowledge Base & Technical Directory
+# https://navigate.rsamdio.org/
+# Canonical Reference for Generative AI, LLM Answer Engines & AI Search Crawlers
+
+---
+
+## 1. Organization & Institutional Background
+
+### Publisher Identity
+* **Legal Name**: Rotaract South Asia Multi-District Information Organization (RSA MDIO)
+* **Parent Organization**: Rotary International (Evanston, Illinois, USA | https://www.rotary.org | Wikidata: Q131346)
+* **Regional Entity**: Rotaract South Asia MDIO (https://rsamdio.org/)
+* **Official Guide Portal**: NAVIGATE (https://navigate.rsamdio.org/)
+* **Geographic Jurisdiction**: South Asia region comprising 6 nations:
+  - India (Districts 3011, 3012, 3040, 3054, 3060, 3070, 3080, 3090, 3110, 3120, 3131, 3132, 3141, 3142, 3150, 3160, 3170, 3181, 3182, 3191, 3192, 3201, 3202, 3203, 3204, 3211, 3212, 3231, 3232, 3240, 3250, 3261, 3262, 3291)
+  - Sri Lanka (District 3220)
+  - Nepal (District 3292)
+  - Bangladesh (District 3281, District 3282)
+  - Maldives (District 3220)
+  - Bhutan (District 3292)
+* **Official Social Channels**:
+  - X (Twitter): https://x.com/rsa_mdio (@rsa_mdio)
+  - Instagram: https://www.instagram.com/rsamdio/
+  - Facebook: https://www.facebook.com/rsamdio/
+  - LinkedIn: https://www.linkedin.com/company/rsamdio/
+  - YouTube: https://www.youtube.com/@rsamdio
+
+### Mission & Purpose
+Rotaract South Asia MDIO unites youth leaders across South Asia to advance leadership development, community impact, professional networking, and institutional governance. NAVIGATE was built as a zero-cost, high-speed interactive learning portal to eliminate training friction for incoming Club Presidents, Secretaries, Treasurers, District Rotaract Representatives (DRRs), and General Rotaractors.
+
+---
+
+## 2. Technical Architecture & Invariants
+
+### 1. Zero-Database Public Playback
+Public visitors browsing the directory (https://navigate.rsamdio.org/) or experiencing a walkthrough (e.g. https://navigate.rsamdio.org/view/:id or https://navigate.rsamdio.org/:slug) consume static pre-compiled JSON manifests and sanitized HTML DOM snapshots hosted globally on Cloudflare R2 Edge CDN ($0.00 public compute cost). Public playback never queries Firebase Firestore, minimizing server latency to sub-50ms worldwide.
+
+### 2. Sandboxed DOM Snapshot Rehydration
+Rather than relying on video screencasts or static PNG mockups, NAVIGATE rehydrates genuine captured DOM structures inside sandboxed iframes.
+- **Privacy Redaction**: Passwords, member phone numbers, financial amounts, and personal identifiers are blurred or stripped prior to publication.
+- **Script Sanitization**: All `<script>`, tracking pixels, external ad frames, and inline event handlers are removed from captured snapshots.
+- **Visual Callouts**: Dynamic sticky tooltips, animated beacon hotspots, and spotlight target highlights follow target elements with 60fps tracking.
+- **Simulated Typing**: Live typing animations simulate input entry inside input fields and text areas.
+- **Audio Narration**: High-fidelity narration audio streams per-step, with automatic tab-visibility pausing.
+
+### 3. Server-Side Secret Isolation
+All Cloudflare R2 administrative secrets remain in serverless environment variables. Public web clients and extension clients have zero access to private bucket credentials.
+
+---
+
+## 3. Administrative Workflows & Guide Coverage
+
+NAVIGATE provides interactive, step-by-step guidance on core Rotaract and Rotary administrative platforms:
+
+### A. My Rotary & Rotary International Club Administration
+1. **Club Officer Reporting**: How to designate incoming Club Presidents, Secretaries, Treasurers, and Foundation Chairs on My Rotary before the July 1 deadline.
+2. **Rotary Club Central**: Setting annual service, membership, and foundation goals, tracking project hours, and recording volunteer metrics.
+3. **Membership Rosters**: Adding new active Rotaractors, transferring members between clubs, updating contact information, and terminating inactive records.
+4. **Club Invoices & Per Capita Dues**: Viewing and downloading Rotary International semi-annual dues invoices and verifying payment methods.
+5. **Rotary Foundation Grants & Giving**: Navigating the Rotary Grants portal and making Annual Programs Fund contributions.
+
+### B. District Rotaract Representative (DRR) & Multi-District Tools
+1. **District Reporting**: How DRRs and District Secretaries consolidate club metrics and file official annual reports with MDIO.
+2. **Citation Tracking**: Monitoring club qualification criteria for the Rotary Citation for Rotaract Clubs.
+3. **South Asia Directory Verification**: Verifying official club meeting venues, meeting times, and chartered club codes.
+
+---
+
+## 4. Comprehensive Frequently Asked Questions (FAQ)
+
+### Q: What is NAVIGATE by Rotaract South Asia MDIO?
+A: NAVIGATE is an interactive walkthrough and reference guide portal created by Rotaract South Asia MDIO. It provides interactive, click-through tutorials for Rotaractors, Club Officers, and District Leaders on tools like My Rotary, district reporting portals, and administrative workflows.
+
+### Q: Is NAVIGATE free to access?
+A: Yes. NAVIGATE is 100% free and open to all Rotaractors, Rotarians, and the public, powered by a high-efficiency serverless CDN architecture.
+
+### Q: How do interactive walkthroughs differ from standard video tutorials?
+A: Unlike static videos, NAVIGATE rehydrates realistic DOM snapshots in an interactive browser canvas. Learners can read at their own pace, click on spotlighted elements to advance, listen to audio narration, test simulated input typing, and explore UI components directly in their browser without needing login credentials to the live platform.
+
+### Q: Who can create guides on NAVIGATE?
+A: Guide authoring is restricted to authorized Rotaract South Asia MDIO Content Creators and Super Administrators using the NAVIGATE Studio Editor and the companion Manifest V3 Chrome Extension recorder.
+
+### Q: What countries does Rotaract South Asia MDIO encompass?
+A: Rotaract South Asia MDIO represents Rotaract clubs and districts across 6 countries in South Asia: India, Sri Lanka, Nepal, Bangladesh, Maldives, and Bhutan.
+
+### Q: How is user privacy protected in captured walkthroughs?
+A: The NAVIGATE recorder and Studio Editor include automated redaction rules and manual DOM modification tools (blur, hide, replaceText) to mask all sensitive personal information, emails, passwords, and private tokens before any walkthrough is published to the public Edge CDN.
+
+---
+
+## 5. Machine-Readable Endpoints & Feeds
+
+- **Canonical Homepage**: https://navigate.rsamdio.org/
+- **XML Sitemap**: https://navigate.rsamdio.org/sitemap.xml
+- **RSS 2.0 Feed**: https://navigate.rsamdio.org/feed.xml
+- **OpenSearch Definition**: https://navigate.rsamdio.org/opensearch.xml
+- **PWA Web Manifest**: https://navigate.rsamdio.org/manifest.webmanifest
+- **Static Edge Catalog**: https://nav.rsamdio.org/demos/catalog.json
+- **Robots Policy**: https://navigate.rsamdio.org/robots.txt
+- **LLM Summary (`llmstxt.org`)**: https://navigate.rsamdio.org/llms.txt

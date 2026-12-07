@@ -29,7 +29,7 @@ import {
   ChevronRight,
   EyeOff
 } from 'lucide-react';
-import { DemoDocument } from '@serverless-tour/common';
+import { DemoDocument, STUDIO_BRIDGE_MESSAGES } from '@serverless-tour/common';
 import {
   createDemo,
   deleteDemo,
@@ -99,13 +99,17 @@ export const Dashboard: React.FC<DashboardProps> = ({ user, onOpenAuth }) => {
   // Confirmation Modal states
   const [demoToPublish, setDemoToPublish] = useState<DemoDocument | null>(null);
   const [demoToDelete, setDemoToDelete] = useState<DemoDocument | null>(null);
+  const [demoToUnpublish, setDemoToUnpublish] = useState<DemoDocument | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isBatchDeleteConfirmOpen, setIsBatchDeleteConfirmOpen] = useState(false);
+  const [dashboardErrorToast, setDashboardErrorToast] = useState<string | null>(null);
 
   // Listen for extension detection ping
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      if (event.data?.type === 'NAVIGATE_EXTENSION_INSTALLED') {
+      // Only trust same-window, same-origin messages (extension content script).
+      if (event.source !== window || event.origin !== window.location.origin) return;
+      if (event.data?.type === STUDIO_BRIDGE_MESSAGES.EXTENSION_INSTALLED) {
         setHasExtension(true);
         setCheckingExtension(false);
       }
@@ -113,14 +117,14 @@ export const Dashboard: React.FC<DashboardProps> = ({ user, onOpenAuth }) => {
     window.addEventListener('message', handleMessage);
 
     // Initial check
-    window.postMessage({ type: 'NAVIGATE_STUDIO_CHECK_EXTENSION' }, '*');
+    window.postMessage({ type: STUDIO_BRIDGE_MESSAGES.CHECK_EXTENSION }, window.location.origin);
 
     return () => window.removeEventListener('message', handleMessage);
   }, []);
 
   const checkExtensionPresence = () => {
     setCheckingExtension(true);
-    window.postMessage({ type: 'NAVIGATE_STUDIO_CHECK_EXTENSION' }, '*');
+    window.postMessage({ type: STUDIO_BRIDGE_MESSAGES.CHECK_EXTENSION }, window.location.origin);
     setTimeout(() => {
       setCheckingExtension(false);
     }, 600);
@@ -128,25 +132,29 @@ export const Dashboard: React.FC<DashboardProps> = ({ user, onOpenAuth }) => {
 
   useEffect(() => {
     setLoading(true);
-    const unsub = subscribeDemos(user?.uid, (list) => {
-      setDemos(list);
-      setLoading(false);
+    const unsub = subscribeDemos(
+      user?.uid,
+      (list) => {
+        setDemos(list);
+        setLoading(false);
 
-      // Broadcast authoritative walkthrough list to Chrome Extension & cache
-      try {
-        const demoSummaries = list.map((d) => ({
-          id: d.id,
-          title: d.title || 'Untitled Walkthrough',
-          stepCount: d.stepOrder?.length || 0,
-          isPublished: !!d.isPublished,
-          updatedAt: d.updatedAt || Date.now()
-        }));
-        window.postMessage({ type: 'NAVIGATE_STUDIO_SYNC_DEMOS', demos: demoSummaries }, '*');
-        localStorage.setItem('navigate_studio_demos_cache', JSON.stringify(demoSummaries));
-      } catch (e) {
-        // Safe fallback
-      }
-    });
+        // Broadcast authoritative walkthrough list to Chrome Extension & cache
+        try {
+          const demoSummaries = list.map((d) => ({
+            id: d.id,
+            title: d.title || 'Untitled Walkthrough',
+            stepCount: d.stepOrder?.length || 0,
+            isPublished: !!d.isPublished,
+            updatedAt: d.updatedAt || Date.now()
+          }));
+          window.postMessage({ type: STUDIO_BRIDGE_MESSAGES.SYNC_DEMOS, demos: demoSummaries }, window.location.origin);
+          localStorage.setItem('navigate_studio_demos_cache', JSON.stringify(demoSummaries));
+        } catch (e) {
+          // Safe fallback
+        }
+      },
+      { isSuperAdmin: user?.role === 'super_admin' }
+    );
     return () => unsub();
   }, [user]);
 
@@ -282,7 +290,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ user, onOpenAuth }) => {
       let targetDemoId = '';
       if (recordMode === 'append') {
         if (!selectedAppendDemoId) {
-          alert('Please select an existing walkthrough to append steps to.');
+          setDashboardErrorToast('Please select an existing walkthrough to append steps to.');
+          setTimeout(() => setDashboardErrorToast(null), 4000);
           setCreating(false);
           return;
         }
@@ -316,12 +325,12 @@ export const Dashboard: React.FC<DashboardProps> = ({ user, onOpenAuth }) => {
       // Forward recording start to Chrome extension
       window.postMessage(
         {
-          type: 'NAVIGATE_START_RECORDING',
+          type: STUDIO_BRIDGE_MESSAGES.START_RECORDING,
           demoId: targetDemoId,
           demoTitle: recordMode === 'append' ? (demos.find(d => d.id === targetDemoId)?.title || 'Walkthrough') : recordTitle.trim(),
           isAppend: recordMode === 'append'
         },
-        '*'
+        window.location.origin
       );
       
       // Navigate creator directly to the editor
@@ -359,7 +368,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ user, onOpenAuth }) => {
   };
 
   const openRecordOrInstall = () => {
-    window.postMessage({ type: 'NAVIGATE_STUDIO_CHECK_EXTENSION' }, '*');
+    window.postMessage({ type: STUDIO_BRIDGE_MESSAGES.CHECK_EXTENSION }, window.location.origin);
     if (hasExtension) {
       setIsRecordModalOpen(true);
     } else {
@@ -390,7 +399,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ user, onOpenAuth }) => {
       }, 500);
     } catch (err) {
       console.error('Publish failed:', err);
-      alert('Publishing failed. Please try again.');
+      setDashboardErrorToast('Publishing failed. Please try again.');
+      setTimeout(() => setDashboardErrorToast(null), 5000);
       setPublishingId(null);
       setDemoToPublish(null);
     }
@@ -417,15 +427,25 @@ export const Dashboard: React.FC<DashboardProps> = ({ user, onOpenAuth }) => {
     }
   };
 
-  const handleUnpublish = async (demoId: string, e?: React.MouseEvent) => {
+  const handleUnpublish = (demoId: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
-    if (!window.confirm('Are you sure you want to unpublish this walkthrough and revert it to Draft?')) return;
+    const demo = demos.find((d) => d.id === demoId) || null;
+    setDemoToUnpublish(demo);
+    setActiveMenuDemoId(null);
+  };
+
+  const executeUnpublish = async () => {
+    if (!demoToUnpublish) return;
+    const demoId = demoToUnpublish.id;
     try {
       await unpublishDemo(demoId);
-      setActiveMenuDemoId(null);
       setDemos((prev) => prev.map((d) => (d.id === demoId ? { ...d, isPublished: false } : d)));
-    } catch (err) {
+    } catch (err: any) {
       console.error('Unpublish failed:', err);
+      setDashboardErrorToast(err?.message || 'Failed to unpublish walkthrough');
+      setTimeout(() => setDashboardErrorToast(null), 5000);
+    } finally {
+      setDemoToUnpublish(null);
     }
   };
 
@@ -456,10 +476,11 @@ export const Dashboard: React.FC<DashboardProps> = ({ user, onOpenAuth }) => {
         updatedAt: d.updatedAt || Date.now()
       }));
       localStorage.setItem('navigate_studio_demos_cache', JSON.stringify(remainingSummaries));
-      window.postMessage({ type: 'NAVIGATE_STUDIO_SYNC_DEMOS', demos: remainingSummaries }, '*');
+      window.postMessage({ type: STUDIO_BRIDGE_MESSAGES.SYNC_DEMOS, demos: remainingSummaries }, window.location.origin);
     } catch (e: any) {
       console.error('Failed to delete demo', e);
-      alert('Failed to delete walkthrough: ' + (e?.message || 'Please check your connection and try again.'));
+      setDashboardErrorToast('Failed to delete walkthrough: ' + (e?.message || 'Please check your connection and try again.'));
+      setTimeout(() => setDashboardErrorToast(null), 5000);
     } finally {
       setIsDeleting(false);
       setDemoToDelete(null);
@@ -485,10 +506,11 @@ export const Dashboard: React.FC<DashboardProps> = ({ user, onOpenAuth }) => {
         updatedAt: d.updatedAt || Date.now()
       }));
       localStorage.setItem('navigate_studio_demos_cache', JSON.stringify(remainingSummaries));
-      window.postMessage({ type: 'NAVIGATE_STUDIO_SYNC_DEMOS', demos: remainingSummaries }, '*');
+      window.postMessage({ type: STUDIO_BRIDGE_MESSAGES.SYNC_DEMOS, demos: remainingSummaries }, window.location.origin);
     } catch (e: any) {
       console.error('Failed to batch delete demos', e);
-      alert('Failed to delete selected walkthroughs: ' + (e?.message || 'Please check your connection and try again.'));
+      setDashboardErrorToast('Failed to delete selected walkthroughs: ' + (e?.message || 'Please check your connection and try again.'));
+      setTimeout(() => setDashboardErrorToast(null), 5000);
     } finally {
       setIsDeleting(false);
       setIsBatchDeleteConfirmOpen(false);
@@ -1646,6 +1668,37 @@ export const Dashboard: React.FC<DashboardProps> = ({ user, onOpenAuth }) => {
                 <span>Screen is locked during upload</span>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {dashboardErrorToast && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] max-w-md px-4 py-3 rounded-2xl bg-rose-600 text-white text-xs font-bold shadow-xl">
+          {dashboardErrorToast}
+        </div>
+      )}
+
+      {demoToUnpublish && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl p-6 shadow-2xl max-w-sm w-full border border-slate-200">
+            <h3 className="font-extrabold text-base text-slate-900">Unpublish walkthrough?</h3>
+            <p className="text-xs text-slate-500 mt-2">
+              Revert <strong>"{demoToUnpublish.title}"</strong> to Draft and remove it from the public directory / Edge CDN.
+            </p>
+            <div className="mt-6 flex justify-end gap-2">
+              <button
+                onClick={() => setDemoToUnpublish(null)}
+                className="px-3.5 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={executeUnpublish}
+                className="px-4 py-1.5 text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 rounded-xl cursor-pointer"
+              >
+                Unpublish to Draft
+              </button>
+            </div>
           </div>
         </div>
       )}

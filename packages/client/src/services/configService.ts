@@ -1,7 +1,13 @@
-import { FirebaseConfig, R2Config, APP_FIREBASE_CONFIG, APP_R2_CONFIG } from '@serverless-tour/common';
+import { FirebaseConfig, PublicR2Config, APP_FIREBASE_CONFIG, APP_R2_CONFIG } from '@serverless-tour/common';
 
 const CONFIG_STORAGE_KEY_FIREBASE = 'serverless_tour_firebase_config';
 const CONFIG_STORAGE_KEY_R2 = 'serverless_tour_r2_config';
+
+function sanitizePublicR2(raw: Partial<PublicR2Config> | Record<string, unknown>): PublicR2Config {
+  const bucketName = typeof raw.bucketName === 'string' ? raw.bucketName : APP_R2_CONFIG.bucketName;
+  const publicUrl = typeof raw.publicUrl === 'string' ? raw.publicUrl : APP_R2_CONFIG.publicUrl;
+  return { bucketName, publicUrl };
+}
 
 export function getFirebaseConfig(): FirebaseConfig {
   const stored = localStorage.getItem(CONFIG_STORAGE_KEY_FIREBASE);
@@ -27,27 +33,27 @@ export function saveFirebaseConfig(config: FirebaseConfig): void {
   localStorage.setItem(CONFIG_STORAGE_KEY_FIREBASE, JSON.stringify(config));
 }
 
-export function getR2Config(): R2Config {
+/**
+ * Returns public R2 CDN settings only. Write credentials live exclusively in Cloud Functions.
+ */
+export function getR2Config(): PublicR2Config {
   const stored = localStorage.getItem(CONFIG_STORAGE_KEY_R2);
   if (stored) {
     try {
-      return JSON.parse(stored);
+      return sanitizePublicR2(JSON.parse(stored));
     } catch {
       // Fallback to static config
     }
   }
 
   return {
-    accountId: import.meta.env.VITE_R2_ACCOUNT_ID || '',
-    accessKeyId: import.meta.env.VITE_R2_ACCESS_KEY_ID || '',
-    secretAccessKey: import.meta.env.VITE_R2_SECRET_ACCESS_KEY || '',
     bucketName: import.meta.env.VITE_R2_BUCKET_NAME || APP_R2_CONFIG.bucketName,
     publicUrl: import.meta.env.VITE_R2_PUBLIC_URL || APP_R2_CONFIG.publicUrl
   };
 }
 
-export function saveR2Config(config: R2Config): void {
-  localStorage.setItem(CONFIG_STORAGE_KEY_R2, JSON.stringify(config));
+export function saveR2Config(config: PublicR2Config): void {
+  localStorage.setItem(CONFIG_STORAGE_KEY_R2, JSON.stringify(sanitizePublicR2(config)));
 }
 
 export function isFirebaseConfigured(): boolean {
@@ -59,4 +65,3 @@ export function isR2Configured(): boolean {
   const cfg = getR2Config();
   return Boolean(cfg.publicUrl);
 }
-

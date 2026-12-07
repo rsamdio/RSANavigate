@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useMemo, useRef, useDeferredValue } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Compass,
   Play,
@@ -20,33 +20,69 @@ import {
   ShieldCheck
 } from 'lucide-react';
 import { DemoDocument } from '@serverless-tour/common';
-import { getDemos, loadPublicCatalog } from '../services/demoService';
+import { loadPublicCatalog } from '../services/publicTourService';
 import { resetToDefaultMetadata } from '../utils/seo';
 
 export const PublicLandingPage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialSearch = searchParams.get('search') || searchParams.get('q') || '';
+  const initialTag = searchParams.get('tag') || 'all';
+
   const [publishedDemos, setPublishedDemos] = useState<DemoDocument[]>([]);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedLabel, setSelectedLabel] = useState<string>('all');
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [searchQuery, setSearchQuery] = useState(initialSearch);
+  const [selectedLabel, setSelectedLabel] = useState<string>(initialTag);
   const [copiedDemoId, setCopiedDemoId] = useState<string | null>(null);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const deferredSearch = useDeferredValue(searchQuery);
 
   useEffect(() => {
     resetToDefaultMetadata();
 
     async function load() {
-      // 1. Try static Edge CDN catalog (Zero-Database $0.00 cost)
-      const edgeCatalog = await loadPublicCatalog();
-      if (edgeCatalog && edgeCatalog.length > 0) {
+      setIsLoading(true);
+      try {
+        const edgeCatalog = await loadPublicCatalog();
         setPublishedDemos(edgeCatalog);
-        return;
+      } catch (err) {
+        console.warn('Failed to load public catalog:', err);
+      } finally {
+        setIsLoading(false);
       }
-      // 2. Fallback: local/Firestore store
-      const all = await getDemos();
-      const published = all.filter((d) => d.isPublished === true);
-      setPublishedDemos(published);
     }
     load();
+  }, []);
+
+  // Sync search query & tag filter to URL search params using deferredSearch
+  useEffect(() => {
+    const currentSearch = searchParams.get('search') || searchParams.get('q') || '';
+    const currentTag = searchParams.get('tag') || 'all';
+    const cleanDeferred = deferredSearch.trim();
+    if (cleanDeferred !== currentSearch || selectedLabel !== currentTag) {
+      const params: Record<string, string> = {};
+      if (cleanDeferred) params.search = cleanDeferred;
+      if (selectedLabel !== 'all') params.tag = selectedLabel;
+      setSearchParams(params, { replace: true });
+    }
+  }, [deferredSearch, selectedLabel, searchParams, setSearchParams]);
+
+  // Keyboard shortcut: Press "/" to focus search, "Escape" to blur
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === '/' && document.activeElement !== searchInputRef.current) {
+        const target = e.target as HTMLElement | null;
+        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (e.key === 'Escape' && document.activeElement === searchInputRef.current) {
+        searchInputRef.current?.blur();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
   // Dynamically extract unique labels from published walkthroughs
@@ -63,7 +99,7 @@ export const PublicLandingPage: React.FC = () => {
 
   const filteredDemos = useMemo(() => {
     return publishedDemos.filter((demo) => {
-      const query = searchQuery.toLowerCase().trim();
+      const query = deferredSearch.toLowerCase().trim();
       const matchesSearch =
         !query ||
         demo.title.toLowerCase().includes(query) ||
@@ -80,7 +116,7 @@ export const PublicLandingPage: React.FC = () => {
 
       return true;
     });
-  }, [publishedDemos, searchQuery, selectedLabel]);
+  }, [publishedDemos, deferredSearch, selectedLabel]);
 
   const featuredDemo = useMemo(() => {
     return publishedDemos.find((d) => d.isFeatured && d.title?.trim()) || null;
@@ -118,6 +154,8 @@ export const PublicLandingPage: React.FC = () => {
                 <img
                   src="/rsamdio.webp"
                   alt="RSA MDIO"
+                  width="120"
+                  height="24"
                   className="h-5 sm:h-6 w-auto object-contain opacity-90 group-hover:opacity-100 transition-opacity"
                 />
               </div>
@@ -336,13 +374,14 @@ export const PublicLandingPage: React.FC = () => {
           <div className="relative">
             <Search className="w-5 h-5 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2" />
             <input
+              ref={searchInputRef}
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search interactive guides by topic, keyword, or tool..."
+              placeholder="Search interactive guides by topic, keyword, or tool... (Press / to focus)"
               className="w-full bg-slate-50 hover:bg-white focus:bg-white border border-slate-200 focus:border-[#0c3c60] rounded-2xl pl-12 pr-12 py-3 sm:py-3.5 text-xs sm:text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-100 shadow-inner transition-all"
             />
-            {searchQuery && (
+            {searchQuery ? (
               <button
                 onClick={() => setSearchQuery('')}
                 className="absolute right-4 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
@@ -350,6 +389,10 @@ export const PublicLandingPage: React.FC = () => {
               >
                 <X className="w-4 h-4" />
               </button>
+            ) : (
+              <span className="hidden sm:inline-block absolute right-4 top-1/2 -translate-y-1/2 px-2 py-0.5 rounded-lg bg-slate-100 border border-slate-200 text-[10px] font-mono text-slate-400">
+                /
+              </span>
             )}
           </div>
 
@@ -436,7 +479,26 @@ export const PublicLandingPage: React.FC = () => {
 
       {/* Guides Grid */}
       <section className="px-4 sm:px-6 md:px-12 max-w-7xl mx-auto w-full flex-1 mb-16">
-        {filteredDemos.length === 0 ? (
+        {isLoading ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6 animate-pulse">
+            {[1, 2, 3, 4, 5, 6].map((i) => (
+              <div key={i} className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-2xs flex flex-col h-80">
+                <div className="h-40 bg-gradient-to-tr from-slate-200 to-slate-100" />
+                <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
+                  <div className="space-y-2">
+                    <div className="h-4 bg-slate-200 rounded w-3/4" />
+                    <div className="h-3 bg-slate-100 rounded w-full" />
+                    <div className="h-3 bg-slate-100 rounded w-2/3" />
+                  </div>
+                  <div className="flex items-center justify-between pt-3 border-t border-slate-100">
+                    <div className="h-5 bg-slate-100 rounded w-16" />
+                    <div className="h-4 bg-slate-100 rounded w-20" />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : filteredDemos.length === 0 ? (
           <div className="bg-white border border-slate-200 border-dashed rounded-3xl p-10 sm:p-14 text-center space-y-3">
             <BookOpen className="w-10 h-10 sm:w-12 sm:h-12 text-slate-300 mx-auto" />
             <h4 className="font-bold text-base sm:text-lg text-slate-700">No guides found</h4>
@@ -539,7 +601,7 @@ export const PublicLandingPage: React.FC = () => {
       <footer className="border-t border-slate-200 bg-white py-10 px-4 sm:px-6 md:px-12 text-xs text-slate-600 mt-auto">
         <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-6">
           <div className="flex flex-col sm:flex-row items-center gap-4 text-center sm:text-left">
-            <img src="/rsamdio.webp" alt="Rotaract South Asia MDIO" className="h-8 w-auto object-contain" />
+            <img src="/rsamdio.webp" alt="Rotaract South Asia MDIO" width="160" height="32" className="h-8 w-auto object-contain" />
             <div className="space-y-0.5">
               <p className="font-bold text-slate-800 text-sm">
                 NAVIGATE - An initiative by{' '}
