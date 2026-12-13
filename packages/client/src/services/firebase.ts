@@ -529,9 +529,15 @@ export async function callPublishTourManifest(
     >(functionsInstance, 'publishTourManifest');
     const res = await fn({ demoId, manifest, snapshots, catalogOnly });
     return res.data;
-  } catch (err) {
+  } catch (err: any) {
     console.warn('Cloud Function publishTourManifest call failed:', err);
-    return null;
+    // Re-throw so Studio can show the real Functions error (permission, timeout, payload).
+    // Returning null used to hide CORS/timeout failures behind a generic "no manifest URL" message.
+    const code = err?.code || err?.customData?.status;
+    const message = err?.message || 'publishTourManifest failed';
+    const wrapped = new Error(message);
+    (wrapped as any).code = code;
+    throw wrapped;
   }
 }
 

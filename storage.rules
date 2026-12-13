@@ -29,12 +29,23 @@ service firebase.storage {
       return firestore.exists(/databases/(default)/documents/demos/$(demoId));
     }
 
-    // Owner of an existing guide, or create-time drafts before the Firestore demo doc exists.
+    // Owner of an existing guide, create-time drafts (no demo doc yet), or legacy
+    // placeholder authorIds from pre-auth / extension capture before ownership is claimed.
     // Super admins can access any draft path.
+    function isPlaceholderAuthor(demoId) {
+      return !('authorId' in demoDoc(demoId).data)
+        || demoDoc(demoId).data.authorId == null
+        || demoDoc(demoId).data.authorId == ''
+        || demoDoc(demoId).data.authorId == 'creator'
+        || demoDoc(demoId).data.authorId == 'local_creator'
+        || demoDoc(demoId).data.authorId == 'author_admin_local';
+    }
+
     function canAccessDraft(demoId) {
       return isSuperAdmin() || (
         isCreatorOrAdmin() && (
           !demoExists(demoId) ||
+          isPlaceholderAuthor(demoId) ||
           demoDoc(demoId).data.authorId == request.auth.uid
         )
       );

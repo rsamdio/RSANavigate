@@ -1293,6 +1293,44 @@ async function notifyIndexNowClient(urlList: string[]): Promise<void> {
 }
 
 /**
+ * Upload one snapshot to R2 via Cloud Function presigned PUT (ADR-002).
+ * Retries transient TLS / connection resets common on large DOM JSON bodies.
+ */
+async function uploadSnapshotViaPresign(
+  demoId: string,
+  stepId: string,
+  snapshot: DOMSnapshot,
+  attempts = 3
+): Promise<boolean> {
+  const body = JSON.stringify(snapshot);
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const presigned = await callGetPresignedUploadUrl(demoId, stepId);
+    if (!presigned?.uploadUrl) return false;
+    try {
+      const uploadRes = await fetch(presigned.uploadUrl, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': presigned.contentType || 'application/json',
+          'Cache-Control':
+            presigned.cacheControl || 'public, max-age=60, s-maxage=300, must-revalidate'
+        },
+        body
+      });
+      if (uploadRes.ok) {
+        await saveIdbSnapshot(presigned.publicUrl, snapshot).catch(() => {});
+        return true;
+      }
+    } catch (err) {
+      console.warn(`Presigned snapshot upload attempt ${attempt}/${attempts} failed:`, err);
+    }
+    if (attempt < attempts) {
+      await new Promise((r) => setTimeout(r, 400 * attempt));
+    }
+  }
+  return false;
+}
+
+/**
  * Publish Tour Manifest to R2 (Zero-Database Public Pipeline)
  */
 export async function publishDemo(
@@ -1374,25 +1412,69 @@ export async function publishDemo(
     steps: stepManifests
   };
 
-  // Collect all step DOM snapshots (which contain stripped-down HTML, inlined images, & styles)
-  const snapshots: Record<string, DOMSnapshot> = {};
+  // Collect snapshots from IDB/local first. Do NOT ship every DOM blob through the callable —
+  // large multi-step guides exceed Cloud Functions request limits and surface as bogus CORS errors.
+  const MAX_CALLABLE_SNAPSHOT_BYTES = 3.5 * 1024 * 1024;
+  const snapshotsForCallable: Record<string, DOMSnapshot> = {};
+  let callableBytes = 0;
+  let uploadedViaPresign = 0;
+  let missingSnapshots = 0;
+
   for (let i = 0; i < orderedSteps.length; i++) {
     const step = orderedSteps[i];
     const progressPercent = 30 + Math.round(((i + 1) / orderedSteps.length) * 30);
-    onProgress?.(progressPercent, `Packaging DOM snapshot ${i + 1} of ${orderedSteps.length}...`);
-    if (step.snapshotUrl) {
-      const snap = await getDOMSnapshot(step.snapshotUrl, demoId, step.id);
-      if (snap) {
-        snapshots[step.id] = snap;
+    onProgress?.(
+      progressPercent,
+      `Packaging DOM snapshot ${i + 1} of ${orderedSteps.length}...`
+    );
+
+    const snap = await getDOMSnapshot(step.snapshotUrl, demoId, step.id);
+    if (!snap) {
+      missingSnapshots += 1;
+      continue;
+    }
+
+    // Prefer Edge upload via short-lived presigned PUT (ADR-002). Retries absorb transient TLS resets.
+    const edged = await uploadSnapshotViaPresign(demoId, step.id, snap);
+    if (edged) {
+      uploadedViaPresign += 1;
+    } else {
+      const size = JSON.stringify(snap).length;
+      if (callableBytes + size <= MAX_CALLABLE_SNAPSHOT_BYTES) {
+        snapshotsForCallable[step.id] = snap;
+        callableBytes += size;
+      } else {
+        throw new Error(
+          `Publish blocked: could not upload snapshot for step "${step.title || step.id}" to R2, and the remaining payload is too large for a single publish request. Check your connection and try again.`
+        );
       }
     }
   }
 
+  if (missingSnapshots === orderedSteps.length) {
+    throw new Error(
+      'Publish blocked: no DOM snapshots found for this guide. Open each step in Studio once so snapshots load, then publish again.'
+    );
+  }
+
   let manifestUrl = '';
 
-  onProgress?.(65, 'Deploying static bundles and snapshots to Cloudflare R2 Edge CDN...');
-  // Server-side publish only (ADR-002) — uploads snapshots, manifest & edge catalog
-  const fnRes = await callPublishTourManifest(demoId, manifest, snapshots);
+  onProgress?.(
+    65,
+    uploadedViaPresign > 0
+      ? `Deploying manifest (${uploadedViaPresign} snapshots already on Edge)...`
+      : 'Deploying manifest and Edge catalog via Cloud Function...'
+  );
+  // Snapshots already on R2 (presign) need not be re-sent; function rewrites public URLs + catalog.
+  let fnRes;
+  try {
+    fnRes = await callPublishTourManifest(demoId, manifest, snapshotsForCallable);
+  } catch (err: any) {
+    const msg = err?.message || String(err);
+    throw new Error(
+      `Publish failed: ${msg}. If the console mentions CORS with no Access-Control header, the function likely timed out or rejected a large payload. Retry after snapshots finish uploading.`
+    );
+  }
   if (fnRes && fnRes.manifestUrl) {
     manifestUrl = fnRes.manifestUrl;
   } else {

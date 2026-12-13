@@ -23,16 +23,33 @@ function getR2Client(): { client: S3Client; bucketName: string; publicUrl: strin
     );
   }
 
+  // requestChecksumCalculation / responseChecksumValidation: AWS SDK v3 flexible checksums
+  // break Cloudflare R2 presigned PUTs (CRC32 query params / ERR_SSL_BAD_RECORD_MAC_ALERT).
   const client = new S3Client({
     region: 'auto',
     endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
     credentials: {
       accessKeyId,
       secretAccessKey
-    }
-  });
+    },
+    requestChecksumCalculation: 'WHEN_REQUIRED',
+    responseChecksumValidation: 'WHEN_REQUIRED'
+  } as any);
 
   return { client, bucketName, publicUrl };
+}
+
+/** Shared options for large Edge publish / wipe callables */
+const HEAVY_CALL_OPTS = {
+  cors: true as const,
+  timeoutSeconds: 540,
+  memory: '1GiB' as const
+};
+
+const PLACEHOLDER_AUTHOR_IDS = new Set(['', 'creator', 'local_creator', 'author_admin_local']);
+
+function isPlaceholderAuthorId(authorId: string): boolean {
+  return PLACEHOLDER_AUTHOR_IDS.has(authorId.trim());
 }
 
 // Helper to verify user is authenticated and authorized via Firestore /users/{uid} document
@@ -150,11 +167,17 @@ async function assertDemoAccess(
   const data = snap.data() || {};
   if (caller.isSuperAdmin) return data;
   const authorId = typeof data.authorId === 'string' ? data.authorId.trim() : '';
-  if (!authorId) {
-    throw new HttpsError(
-      'permission-denied',
-      'Guide has no owner. Ask a super admin to assign authorship before editing.'
+  // Unclaimed / legacy placeholder owners: allow the signed-in creator and claim authorship.
+  if (isPlaceholderAuthorId(authorId)) {
+    await db.collection('demos').doc(demoId).set(
+      {
+        authorId: caller.uid,
+        authorEmail: caller.email || data.authorEmail || '',
+        updatedAt: Date.now()
+      },
+      { merge: true }
     );
+    return { ...data, authorId: caller.uid };
   }
   if (authorId !== caller.uid) {
     throw new HttpsError('permission-denied', 'You do not own this guide.');
@@ -167,7 +190,7 @@ async function assertDemoAccess(
  * Generates a secure, temporary S3/R2 presigned PUT URL for uploading DOM snapshots.
  * Zero secrets are exposed to the client browser.
  */
-export const getPresignedUploadUrl = onCall(async (request) => {
+export const getPresignedUploadUrl = onCall({ cors: true }, async (request) => {
   const caller = await verifyAuthorizedCreator(request.auth);
 
   const { demoId, stepId, contentType = 'application/json' } = request.data;
@@ -271,7 +294,7 @@ async function notifyIndexNow(urlList: string[]) {
  * Callable Function: publishTourManifest
  * Compiles and directly publishes manifest.json, step HTML snapshots, and edge catalog.json to Cloudflare R2.
  */
-export const publishTourManifest = onCall(async (request) => {
+export const publishTourManifest = onCall(HEAVY_CALL_OPTS, async (request) => {
   const caller = await verifyAuthorizedCreator(request.auth);
 
   const { demoId, manifest, snapshots = {}, catalogOnly = false } = request.data;
@@ -580,7 +603,7 @@ export const getDraftSnapshot = onCall(async (request) => {
  * Cloudflare R2 edge (manifest + ALL snapshots), Firebase Storage, Firestore subcollections,
  * and re-syncs the public edge catalog.json.
  */
-export const deleteTourAssets = onCall(async (request) => {
+export const deleteTourAssets = onCall(HEAVY_CALL_OPTS, async (request) => {
   const caller = await verifyAuthorizedCreator(request.auth);
   const { demoId } = request.data || {};
   if (!demoId) {
@@ -727,7 +750,7 @@ export const deleteTourAssets = onCall(async (request) => {
  * in Firestore, and re-syncs the public edge catalog.json.
  * The Firestore draft document is preserved (guide remains editable in Studio).
  */
-export const unpublishTourManifest = onCall(async (request) => {
+export const unpublishTourManifest = onCall(HEAVY_CALL_OPTS, async (request) => {
   const caller = await verifyAuthorizedCreator(request.auth);
   const { demoId } = request.data || {};
   if (!demoId) {

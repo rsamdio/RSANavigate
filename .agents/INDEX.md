@@ -92,8 +92,8 @@ This index provides a fast, authoritative lookup map for all modules, services, 
 * [`tsconfig.json`](file:///Users/zeospec/Dev/Code/RSANavigate/packages/functions/tsconfig.json): TypeScript compiler configuration for Cloud Functions (Node.js 22 runtime via `package.json` engines).
 * [`.env`](file:///Users/zeospec/Dev/Code/RSANavigate/packages/functions/.env): Server-side environment variables storing Cloudflare R2 bucket credentials (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`, `R2_PUBLIC_URL`).
 * [`src/index.ts`](file:///Users/zeospec/Dev/Code/RSANavigate/packages/functions/src/index.ts): Main Cloud Functions entry point declaring backend endpoints. `assertDemoAccess` denies missing/empty `authorId` for non-super-admins. Catalog sync is fail-closed on publish/unpublish/delete.
-  * `getPresignedUploadUrl`: Issues secure, short-lived Cloudflare R2 S3 pre-signed PUT URLs and returns matching `cacheControl`/`contentType` for the client PUT.
-  * `publishTourManifest`: Edge deployment orchestrator. Bundles walkthrough config, images, and HTML into a flat static bundle, writes directly to R2 with versioned snapshot URLs, returns the rewritten manifest, and sends real-time push to IndexNow search engines.
+  * `getPresignedUploadUrl`: Issues secure, short-lived Cloudflare R2 S3 pre-signed PUT URLs and returns matching `cacheControl`/`contentType` for the client PUT. R2 S3 client disables AWS flexible checksums that break R2 PUTs.
+  * `publishTourManifest`: Edge deployment orchestrator (540s / 1GiB). Prefers snapshots already on R2 via client presign; client no longer ships full multi-step DOM blobs in the callable (avoids payload/CORS failures). Claims placeholder authorIds, rewrites versioned snapshot URLs, syncs catalog, IndexNow.
   * `unpublishTourManifest`: Unpublishes walkthrough from Edge CDN by wiping the full `demos/{id}/` R2 prefix (manifest + snapshots + cover), sets `isPublished: false`, re-syncs catalog.json, and pushes de-indexing notice to IndexNow.
   * `deleteTourAssets`: Full cascading deletion; R2 wipe is fail-closed (does not drop Firestore if Edge delete fails). Then Storage drafts, Firestore, catalog sync, IndexNow.
   * `setUserRole`: Super Admin RBAC role updater.
@@ -126,7 +126,7 @@ This index provides a fast, authoritative lookup map for all modules, services, 
 ## 5. Root Infrastructure, Security Rules & Scripts
 ### Security Rules & Deployment Configs
 * [`firestore.rules`](file:///Users/zeospec/Dev/Code/RSANavigate/firestore.rules): Firestore RBAC security rules (Public read for published guides, verified creator draft permissions, and super admin full control).
-* [`storage.rules`](file:///Users/zeospec/Dev/Code/RSANavigate/storage.rules): Firebase Storage security rules for draft media uploads. `drafts/{demoId}/**` is owner-scoped via Firestore `demos/{demoId}.authorId` (super_admin bypass; create-time allowed when the demo doc does not exist yet).
+* [`storage.rules`](file:///Users/zeospec/Dev/Code/RSANavigate/storage.rules): Firebase Storage security rules for draft media uploads. `drafts/{demoId}/**` is owner-scoped via Firestore `demos/{demoId}.authorId` (super_admin bypass; create-time allowed when the demo doc does not exist yet; legacy placeholder authorIds `creator` / `local_creator` / `author_admin_local` treated as unclaimed).
 * [`netlify.toml`](file:///Users/zeospec/Dev/Code/RSANavigate/netlify.toml): Netlify build configuration specifying publish directory, build command, SPA fallback redirects, and asset caching headers.
 * [`firebase.json`](file:///Users/zeospec/Dev/Code/RSANavigate/firebase.json): Firebase project mapping connecting Firestore rules, Storage rules, and Functions configuration.
 * [`.firebaserc`](file:///Users/zeospec/Dev/Code/RSANavigate/.firebaserc): Firebase project alias configuration mapping to `rotaract-south-asia-mdio`.
