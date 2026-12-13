@@ -834,19 +834,45 @@ export async function saveDemoAndStepsBatch(
     }
   }
 
-  // 2. Synchronously update the local caching state
+  // 2. Mirror draft for Test Player preview (preview reader is localStorage-only).
+  mirrorDraftToLocalCache(demoId, cleanUpdates, steps);
+}
+
+/**
+ * Ensure Studio/Firestore drafts are readable by `?preview=true` (localStorage-only).
+ * Always upserts the demo row — Firestore-loaded guides may never have been cached locally.
+ */
+export function mirrorDraftToLocalCache(
+  demoId: string,
+  demoUpdates: Partial<DemoDocument>,
+  steps: StepDocument[]
+): void {
   const demoRaw = localStorage.getItem(LOCAL_STORAGE_DEMOS_KEY);
   const demoMap: Record<string, DemoDocument> = demoRaw ? JSON.parse(demoRaw) : {};
-  if (demoMap[demoId]) {
-    demoMap[demoId] = { ...demoMap[demoId], ...cleanUpdates };
-    localStorage.setItem(LOCAL_STORAGE_DEMOS_KEY, JSON.stringify(demoMap));
-  }
+  const existingLocal = demoMap[demoId];
+  const now = Date.now();
+
+  demoMap[demoId] = {
+    id: demoId,
+    title: 'Walkthrough',
+    description: '',
+    authorId: 'creator',
+    createdAt: now,
+    stepOrder: steps.map((s) => s.id),
+    isPublished: false,
+    ...(existingLocal || {}),
+    ...demoUpdates,
+    id: demoId,
+    stepOrder: demoUpdates.stepOrder || steps.map((s) => s.id),
+    updatedAt: now
+  } as DemoDocument;
+  localStorage.setItem(LOCAL_STORAGE_DEMOS_KEY, JSON.stringify(demoMap));
 
   const stepsRaw = localStorage.getItem(LOCAL_STORAGE_STEPS_KEY);
   const stepsMap: Record<string, StepDocument[]> = stepsRaw ? JSON.parse(stepsRaw) : {};
-  
-  // Aggressively overwrite local cache to drop orphans
-  stepsMap[demoId] = steps.map(step => JSON.parse(JSON.stringify({ ...step, updatedAt: Date.now() })));
+  stepsMap[demoId] = steps.map((step) =>
+    JSON.parse(JSON.stringify({ ...step, updatedAt: now }))
+  );
   localStorage.setItem(LOCAL_STORAGE_STEPS_KEY, JSON.stringify(stepsMap));
 
   notifyLocalChange();
@@ -1276,7 +1302,7 @@ export async function publishDemo(
   if (demo.slug) {
     const slugCheck = validateSlug(demo.slug, demoId);
     if (!slugCheck.valid) {
-      throw new Error(slugCheck.reason || 'Invalid slug — fix Guide Settings before publishing.');
+      throw new Error(slugCheck.reason || 'Invalid slug. Fix Guide Settings before publishing.');
     }
   }
 

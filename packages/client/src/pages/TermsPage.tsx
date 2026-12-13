@@ -7,7 +7,7 @@ export const TermsPage: React.FC = () => {
   useEffect(() => {
     updatePageMetadata({
       walkthroughTitle: 'Terms of Service',
-      description: 'Terms of Service for NAVIGATE - An interactive guide portal by Rotaract South Asia MDIO.'
+      description: 'Terms of Service for NAVIGATE by Rotaract South Asia MDIO.'
     });
     return () => {
       resetToDefaultMetadata();
@@ -68,13 +68,13 @@ export const TermsPage: React.FC = () => {
           <section className="space-y-3">
             <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
               <Scale className="w-4 h-4 text-[#0c3c60]" />
-              <span>2. Purpose & Permitted Use</span>
+              <span>2. Purpose and permitted use</span>
             </h2>
             <p>
-              NAVIGATE is an educational and administrative resource created by Rotaract South Asia MDIO to provide interactive guides, walkthroughs, and step-by-step assistance for Rotaract and Rotary members across South Asia.
+              NAVIGATE is an educational resource from Rotaract South Asia MDIO. It offers guides and walkthroughs for Rotaract and Rotary members across South Asia.
             </p>
             <p>
-              You are granted a non-exclusive, revocable license to view, follow, and share walkthrough links for official club, district, and multidistrict activities in accordance with Rotary International policies.
+              You may view, follow, and share guide links for official club, district, and multidistrict work, in line with Rotary International policies. This permission can be withdrawn.
             </p>
           </section>
 
@@ -82,34 +82,34 @@ export const TermsPage: React.FC = () => {
           <section className="space-y-3">
             <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-[#0c3c60]" />
-              <span>3. Intellectual Property & Trademarks</span>
+              <span>3. Intellectual property and trademarks</span>
             </h2>
             <p>
-              The names "Rotaract", "Rotary", and related emblems are registered trademarks of Rotary International. "Rotaract South Asia MDIO", the NAVIGATE emblem, branding, and platform code are proprietary to Rotaract South Asia MDIO.
+              "Rotaract", "Rotary", and related emblems are trademarks of Rotary International. "Rotaract South Asia MDIO", the NAVIGATE name and branding, and the platform code belong to Rotaract South Asia MDIO.
             </p>
             <p>
-              Third-party software interfaces shown within walkthrough snapshots remain the property of their respective owners and are displayed under fair educational use for instructional training purposes.
+              Screens shown inside walkthroughs belong to their respective owners and appear here only for training and education.
             </p>
           </section>
 
           {/* Section 4 */}
           <section className="space-y-3">
-            <h2 className="text-lg font-bold text-slate-900">4. Creator Code of Conduct</h2>
+            <h2 className="text-lg font-bold text-slate-900">4. Creator code of conduct</h2>
             <p>
-              Authorized RSA MDIO creators using the visual Studio Editor agree to:
+              Authorized RSA MDIO creators using Studio agree to:
             </p>
             <ul className="list-disc pl-5 space-y-1.5 text-slate-600">
-              <li>Ensure all confidential information and personal credentials are redacted or blurred prior to publishing.</li>
-              <li>Provide accurate, verified step-by-step instructions.</li>
-              <li>Refrain from publishing misleading, malicious, or unauthorized content.</li>
+              <li>Blur or remove confidential information and personal credentials before publishing.</li>
+              <li>Keep instructions accurate and up to date where possible.</li>
+              <li>Not publish misleading, harmful, or unauthorized content.</li>
             </ul>
           </section>
 
           {/* Section 5 */}
           <section className="space-y-3">
-            <h2 className="text-lg font-bold text-slate-900">5. Disclaimer of Warranties</h2>
+            <h2 className="text-lg font-bold text-slate-900">5. Disclaimer</h2>
             <p>
-              The NAVIGATE service is provided on an "as is" and "as available" basis without warranties of any kind. While we strive for 100% accuracy in our guides, Rotaract South Asia MDIO is not liable for changes in external software interfaces, third-party downtime, or user errors.
+              NAVIGATE is provided "as is" and "as available", without warranties of any kind. Guides may become outdated when external tools change. Rotaract South Asia MDIO is not liable for third-party downtime, interface changes, or mistakes made while following a guide.
             </p>
           </section>
 

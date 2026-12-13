@@ -3,9 +3,9 @@
  * Maintains unified search ranking, AEO voice search, and LLM discovery tags.
  */
 
-export const DEFAULT_PAGE_TITLE = 'NAVIGATE - Interactive Walkthroughs | Rotaract South Asia MDIO';
+export const DEFAULT_PAGE_TITLE = 'NAVIGATE | Rotaract South Asia MDIO';
 export const DEFAULT_DESCRIPTION =
-  'Step-by-step interactive walkthroughs and reference resources for Rotaractors to navigate with confidence.';
+  'Step-by-step walkthroughs for Rotaract club officers, district teams, and members across South Asia.';
 export const DEFAULT_OG_IMAGE = 'https://navigate.rsamdio.org/ogimage.png';
 
 export interface StepMetadata {

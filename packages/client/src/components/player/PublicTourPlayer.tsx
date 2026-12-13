@@ -55,6 +55,9 @@ interface LiveTargetRect {
 
 export const PublicTourPlayer: React.FC = () => {
   const { demoId } = useParams<{ demoId: string }>();
+  const isPreview =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('preview') === 'true';
 
   // State
   const [manifest, setManifest] = useState<TourManifest | null>(null);
@@ -98,7 +101,6 @@ export const PublicTourPlayer: React.FC = () => {
       setLoading(true);
       setError(null);
       try {
-        const isPreview = new URLSearchParams(window.location.search).get('preview') === 'true';
         const data = await loadPublicTourManifest(demoId!, isPreview);
         if (!isActive) return;
 
@@ -766,7 +768,7 @@ export const PublicTourPlayer: React.FC = () => {
           <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 text-[#0c3c60] flex items-center justify-center animate-spin mb-2">
             <Compass className="w-6 h-6" />
           </div>
-          <p className="text-sm font-bold text-slate-800">Loading Interactive Walkthrough...</p>
+          <p className="text-sm font-bold text-slate-800">Loading walkthrough...</p>
           <div className="w-full h-1.5 bg-slate-100 rounded-full mt-2 overflow-hidden relative">
              <div className="absolute top-0 left-0 h-full bg-[#0c3c60] rounded-full w-1/2 animate-[pulse_1s_cubic-bezier(0.4,0,0.6,1)_infinite]" />
           </div>
@@ -1309,18 +1311,27 @@ export const PublicTourPlayer: React.FC = () => {
         {/* Left: Branding & Guide Title Card */}
         <div className="bg-white/95 backdrop-blur-md border border-slate-200/90 rounded-2xl px-4 py-2 shadow-lg shadow-slate-900/5 flex items-center gap-3 pointer-events-auto">
           <Link
-            to="/"
+            to={isPreview ? `/admin/editor/${manifest.demoId || demoId}` : '/'}
             className="w-8 h-8 rounded-xl bg-[#0c3c60] text-white flex items-center justify-center shadow-sm hover:bg-[#092b45] transition-colors"
-            title="Return to NAVIGATE Portal"
+            title={isPreview ? 'Back to Studio Editor' : 'Return to NAVIGATE Portal'}
           >
             <ArrowLeft className="w-4 h-4" />
           </Link>
           <div>
-            <h1 className="text-xs sm:text-sm font-bold text-slate-900 tracking-tight line-clamp-1 max-w-xs sm:max-w-md">
-              {manifest.title}
-            </h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-xs sm:text-sm font-bold text-slate-900 tracking-tight line-clamp-1 max-w-xs sm:max-w-md">
+                {manifest.title}
+              </h1>
+              {isPreview && (
+                <span className="shrink-0 text-[9px] font-extrabold uppercase tracking-wide px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 border border-amber-200">
+                  Preview
+                </span>
+              )}
+            </div>
             <p className="text-[10px] text-slate-500 font-medium">
-              Step {currentStepIndex + 1} of {manifest.totalSteps} • Rotaract South Asia MDIO
+              {isPreview
+                ? `Step ${currentStepIndex + 1} of ${manifest.totalSteps} | Draft preview`
+                : `Step ${currentStepIndex + 1} of ${manifest.totalSteps} | Rotaract South Asia MDIO`}
             </p>
           </div>
         </div>
@@ -1395,7 +1406,7 @@ export const PublicTourPlayer: React.FC = () => {
                   title={
                     manifest.allowStepJumping !== false
                       ? `Jump to Step ${idx + 1}`
-                      : `Step ${idx + 1} (jumping disabled — use Next/Back or action buttons)`
+                      : `Step ${idx + 1} (jumping disabled; use Next, Back, or action buttons)`
                   }
                   disabled={manifest.allowStepJumping === false}
                   aria-label={
@@ -1450,10 +1461,10 @@ export const PublicTourPlayer: React.FC = () => {
               </button>
 
               <Link
-                to="/"
+                to={isPreview ? `/admin/editor/${manifest.demoId || demoId}` : '/'}
                 className="w-full py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition-colors"
               >
-                Return to NAVIGATE Portal
+                {isPreview ? 'Back to Studio Editor' : 'Return to NAVIGATE Portal'}
               </Link>
             </div>
           </div>

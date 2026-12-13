@@ -239,7 +239,7 @@ export async function loadPublicTourManifest(demoIdOrSlug: string, isPreview = f
 
 /**
  * Fetch DOM Snapshot for a step with 0 database reads.
- * Network-first for HTTP URLs so republished snapshots are not stuck behind immutable CDN/IDB caches.
+ * Network-first for published HTTP URLs; IndexedDB-first for draft/local:// keys (Test Player / Studio preview).
  */
 export async function getDOMSnapshot(
   snapshotUrl?: string,
@@ -250,10 +250,18 @@ export async function getDOMSnapshot(
     return null;
   }
 
+  const effectiveUrl = snapshotUrl || '';
+  const isLocalDraftUrl =
+    !effectiveUrl ||
+    effectiveUrl.startsWith('local://') ||
+    effectiveUrl.startsWith('idb://') ||
+    !/^https?:\/\//i.test(effectiveUrl);
+
   const candidateKeys = [
     snapshotUrl,
     stepId,
     demoId && stepId ? `${demoId}_${stepId}` : null,
+    demoId && stepId ? `local://snapshots/${demoId}/${stepId}` : null,
     stepId ? `step_${stepId}` : null
   ].filter(Boolean) as string[];
 
@@ -263,11 +271,15 @@ export async function getDOMSnapshot(
     }
   };
 
-  let sawNotFound = false;
-  let sawNetworkFailure = false;
+  // Draft / Test Player path: never probe Edge first — unpublished guides 404 and used to block IDB
+  if (isLocalDraftUrl) {
+    const idbSnap = await getIdbSnapshotAny(candidateKeys);
+    if (idbSnap) return idbSnap;
+  }
 
-  // 1. Network-first from Edge CDN / R2 (HTTP URL), bypassing browser HTTP cache
-  const effectiveUrl = snapshotUrl || '';
+  let primaryHttpNotFound = false;
+
+  // 1. Network-first from Edge CDN / R2 (published HTTP URLs only)
   if (effectiveUrl.startsWith('http')) {
     try {
       const res = await fetch(effectiveUrl, {
@@ -280,16 +292,15 @@ export async function getDOMSnapshot(
         return snap;
       }
       if (res.status === 404) {
-        sawNotFound = true;
+        primaryHttpNotFound = true;
       }
     } catch (e) {
-      sawNetworkFailure = true;
       console.warn('Snapshot fetch notice:', e);
     }
   }
 
-  // 2. Fallback R2 key when relative / missing URL
-  if (demoId && stepId && !sawNotFound) {
+  // 2. Speculative R2 key — only for published HTTP flows; a miss here must NOT block IDB drafts
+  if (demoId && stepId && !isLocalDraftUrl && !primaryHttpNotFound) {
     const r2Config = getR2Config();
     const cleanPublicUrl = (r2Config.publicUrl || APP_R2_CONFIG.publicUrl || 'https://nav.rsamdio.org').replace(/\/$/, '');
     const candidateR2Url = `${cleanPublicUrl}/demos/${demoId}/snapshots/${stepId}.json`;
@@ -303,16 +314,11 @@ export async function getDOMSnapshot(
         warmIdb(snap, [candidateR2Url]);
         return snap;
       }
-      if (res.status === 404) {
-        sawNotFound = true;
-      }
-    } catch {
-      sawNetworkFailure = true;
-    }
+    } catch {}
   }
 
-  // 3. Offline only — never resurrect IDB after a confirmed Edge 404
-  if (!sawNotFound && (sawNetworkFailure || !effectiveUrl.startsWith('http'))) {
+  // 3. IndexedDB fallback (offline / draft) — skip only when the primary published URL 404'd
+  if (!primaryHttpNotFound) {
     const idbSnap = await getIdbSnapshotAny(candidateKeys);
     if (idbSnap) return idbSnap;
   }

@@ -8,16 +8,13 @@ import {
   ExternalLink,
   ChevronRight,
   Calendar,
-  Tag,
   BookOpen,
-  Globe,
   Instagram,
   Facebook,
   Linkedin,
   Youtube,
   Menu,
-  X,
-  ShieldCheck
+  X
 } from 'lucide-react';
 import { DemoDocument } from '@serverless-tour/common';
 import { loadPublicCatalog } from '../services/publicTourService';
@@ -160,7 +157,7 @@ export const PublicLandingPage: React.FC = () => {
                 />
               </div>
               <p className="text-[10px] sm:text-[11px] text-slate-500 font-medium tracking-wide">
-                Interactive Guide Portal
+                Guide portal for Rotaract South Asia
               </p>
             </div>
           </Link>
@@ -288,88 +285,60 @@ export const PublicLandingPage: React.FC = () => {
         )}
       </header>
 
-      {/* Hero Welcome Banner */}
-      <section className="px-4 sm:px-6 md:px-12 pt-8 sm:pt-10 pb-6 sm:pb-8 max-w-7xl mx-auto w-full">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 border-b border-slate-200/80 pb-6 sm:pb-8">
-          <div className="max-w-3xl space-y-3">
-            <div className="inline-flex items-center px-3 py-1 rounded-full bg-blue-50 border border-blue-200/70 text-[#0c3c60] text-[11px] sm:text-xs font-bold font-mono">
-              <span>An initiative by Rotaract South Asia MDIO</span>
-            </div>
-
-            <h1 className="text-2xl sm:text-3xl md:text-4xl font-extrabold text-slate-900 tracking-tight leading-tight">
-              Immersive Guides & Walkthroughs
-            </h1>
-
-            <p className="text-xs sm:text-sm md:text-base text-slate-600 leading-relaxed font-normal">
-              Step-by-step interactive walkthroughs and reference resources for Rotaractors to navigate with confidence.
-            </p>
-          </div>
-
-          {/* Social Links & External Connect (Desktop & Tablet) */}
-          <div className="hidden sm:flex items-center gap-2 bg-white border border-slate-200 rounded-2xl p-3 shadow-2xs self-start lg:self-auto shrink-0">
-            <span className="text-xs font-bold text-slate-500 mr-2 ml-1">Connect:</span>
+      {/* Hero */}
+      <section className="relative px-4 sm:px-6 md:px-12 pt-10 sm:pt-14 pb-8 sm:pb-10 max-w-7xl mx-auto w-full overflow-hidden">
+        <div
+          className="pointer-events-none absolute inset-0 -z-10 opacity-[0.55]"
+          style={{
+            background:
+              'radial-gradient(ellipse 80% 60% at 10% 0%, rgba(12,60,96,0.08), transparent 55%), radial-gradient(ellipse 50% 40% at 90% 20%, rgba(30,78,121,0.06), transparent 50%)'
+          }}
+        />
+        <div className="max-w-3xl space-y-4 border-b border-slate-200/80 pb-8 sm:pb-10">
+          <p className="text-[11px] sm:text-xs font-bold uppercase tracking-[0.14em] text-[#0c3c60]">
+            RSA MDIO
+          </p>
+          <h1 className="text-4xl sm:text-5xl md:text-[3.25rem] font-extrabold text-[#0c3c60] tracking-tight leading-[1.05]">
+            NAVIGATE
+          </h1>
+          <p className="text-base sm:text-lg text-slate-800 font-semibold leading-snug max-w-2xl">
+            Learn Rotaract tools by doing, not by reading a long manual.
+          </p>
+          <p className="text-sm sm:text-base text-slate-600 leading-relaxed max-w-2xl">
+            Step-by-step walkthroughs for club officers, district teams, and members across South Asia.
+            Open a guide, follow the on-screen highlights, and complete the task.
+          </p>
+          <div className="pt-1 flex flex-wrap items-center gap-3">
             <a
-              href="https://x.com/rsa_mdio"
-              target="_blank"
-              rel="noreferrer"
-              className="w-8 h-8 rounded-xl bg-slate-50 hover:bg-slate-900 text-slate-600 hover:text-white flex items-center justify-center transition-colors border border-slate-200/70"
-              title="X (Twitter) @rsa_mdio"
+              href="#guides"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0c3c60] hover:bg-[#092b45] text-white text-xs sm:text-sm font-bold shadow-md shadow-blue-900/15 transition-colors"
             >
-              <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
-                <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
-              </svg>
+              <BookOpen className="w-4 h-4" />
+              Browse guides
             </a>
             <a
-              href="https://www.instagram.com/rsamdio/"
+              href="https://rsamdio.org"
               target="_blank"
               rel="noreferrer"
-              className="w-8 h-8 rounded-xl bg-slate-50 hover:bg-rose-50 text-slate-600 hover:text-rose-600 flex items-center justify-center transition-colors border border-slate-200/70"
-              title="Instagram"
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold text-slate-600 hover:text-[#0c3c60] transition-colors"
             >
-              <Instagram className="w-4 h-4" />
-            </a>
-            <a
-              href="https://www.facebook.com/rsamdio/"
-              target="_blank"
-              rel="noreferrer"
-              className="w-8 h-8 rounded-xl bg-slate-50 hover:bg-blue-50 text-slate-600 hover:text-blue-600 flex items-center justify-center transition-colors border border-slate-200/70"
-              title="Facebook"
-            >
-              <Facebook className="w-4 h-4" />
-            </a>
-            <a
-              href="https://www.linkedin.com/company/rsamdio/"
-              target="_blank"
-              rel="noreferrer"
-              className="w-8 h-8 rounded-xl bg-slate-50 hover:bg-sky-50 text-slate-600 hover:text-sky-600 flex items-center justify-center transition-colors border border-slate-200/70"
-              title="LinkedIn"
-            >
-              <Linkedin className="w-4 h-4" />
-            </a>
-            <a
-              href="https://www.youtube.com/@rsamdio"
-              target="_blank"
-              rel="noreferrer"
-              className="w-8 h-8 rounded-xl bg-slate-50 hover:bg-red-50 text-slate-600 hover:text-red-600 flex items-center justify-center transition-colors border border-slate-200/70"
-              title="YouTube"
-            >
-              <Youtube className="w-4 h-4" />
-            </a>
-            <a
-              href="https://rsamdio.org/"
-              target="_blank"
-              rel="noreferrer"
-              className="w-8 h-8 rounded-xl bg-slate-50 hover:bg-amber-50 text-slate-600 hover:text-amber-600 flex items-center justify-center transition-colors border border-slate-200/70"
-              title="RSA MDIO Website"
-            >
-              <Globe className="w-4 h-4" />
+              About RSA MDIO
+              <ExternalLink className="w-3.5 h-3.5" />
             </a>
           </div>
         </div>
       </section>
 
-      {/* Sleek Search Bar & Dynamic Label Filter Chips */}
-      <section className="px-4 sm:px-6 md:px-12 max-w-7xl mx-auto w-full mb-8">
+      {/* Search and filters */}
+      <section id="guides" className="px-4 sm:px-6 md:px-12 max-w-7xl mx-auto w-full mb-8 scroll-mt-24">
+        <div className="mb-4 space-y-1">
+          <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">Guide library</h2>
+          <p className="text-xs sm:text-sm text-slate-500">
+            {isLoading
+              ? 'Loading published guides...'
+              : `${publishedDemos.length} published ${publishedDemos.length === 1 ? 'guide' : 'guides'} available`}
+          </p>
+        </div>
         <div className="bg-white border border-slate-200 rounded-3xl p-4 sm:p-6 shadow-2xs space-y-4">
           <div className="relative">
             <Search className="w-5 h-5 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2" />
@@ -378,7 +347,7 @@ export const PublicLandingPage: React.FC = () => {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search interactive guides by topic, keyword, or tool... (Press / to focus)"
+              placeholder="Search by topic, tool, or keyword (press /)"
               className="w-full bg-slate-50 hover:bg-white focus:bg-white border border-slate-200 focus:border-[#0c3c60] rounded-2xl pl-12 pr-12 py-3 sm:py-3.5 text-xs sm:text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-100 shadow-inner transition-all"
             />
             {searchQuery ? (
@@ -444,7 +413,7 @@ export const PublicLandingPage: React.FC = () => {
           <div className="relative overflow-hidden rounded-3xl bg-gradient-to-tr from-[#0c3c60] via-[#104b78] to-[#0c3c60] text-white p-6 sm:p-8 md:p-10 shadow-xl border border-blue-900/30">
             <div className="relative z-10 max-w-2xl space-y-4">
               <div className="inline-flex items-center px-3 py-1 rounded-full bg-amber-400 text-slate-950 text-xs font-extrabold shadow-sm">
-                <span>Featured Guide</span>
+                <span>Start here</span>
               </div>
 
               <h2 className="text-xl sm:text-2xl md:text-3xl font-extrabold tracking-tight leading-tight">
@@ -452,7 +421,8 @@ export const PublicLandingPage: React.FC = () => {
               </h2>
 
               <p className="text-xs sm:text-sm text-blue-100/90 leading-relaxed">
-                {featuredDemo.description || 'Explore this comprehensive walkthrough created for Rotaract leaders.'}
+                {featuredDemo.description ||
+                  'A recommended walkthrough for Rotaract leaders. Follow the on-screen steps at your own pace.'}
               </p>
 
               <div className="pt-2 flex flex-wrap items-center gap-3 sm:gap-4">
@@ -461,7 +431,7 @@ export const PublicLandingPage: React.FC = () => {
                   className="px-5 py-2.5 rounded-xl bg-white text-[#0c3c60] hover:bg-blue-50 font-bold text-xs sm:text-sm transition-all shadow-md flex items-center gap-2 group cursor-pointer"
                 >
                   <Play className="w-4 h-4 fill-current group-hover:scale-110 transition-transform" />
-                  <span>Launch Walkthrough</span>
+                  <span>Start this guide</span>
                 </Link>
 
                 <button
@@ -501,11 +471,13 @@ export const PublicLandingPage: React.FC = () => {
         ) : filteredDemos.length === 0 ? (
           <div className="bg-white border border-slate-200 border-dashed rounded-3xl p-10 sm:p-14 text-center space-y-3">
             <BookOpen className="w-10 h-10 sm:w-12 sm:h-12 text-slate-300 mx-auto" />
-            <h4 className="font-bold text-base sm:text-lg text-slate-700">No guides found</h4>
+            <h4 className="font-bold text-base sm:text-lg text-slate-700">
+              {searchQuery || selectedLabel !== 'all' ? 'No matching guides' : 'Guides coming soon'}
+            </h4>
             <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
               {searchQuery || selectedLabel !== 'all'
-                ? 'No walkthroughs matched your search filter. Try clearing your filters.'
-                : 'No published guides are currently available.'}
+                ? 'No guides matched that search. Try another keyword or clear your filters.'
+                : 'When creators publish walkthroughs for Rotaract South Asia, they will show up here.'}
             </p>
             {(searchQuery || selectedLabel !== 'all') && (
               <button
@@ -530,23 +502,33 @@ export const PublicLandingPage: React.FC = () => {
                   onClick={() => navigate(`/${demo.slug || demo.id}`)}
                   className="group bg-white rounded-2xl border border-slate-200/90 overflow-hidden shadow-2xs hover:shadow-xl hover:border-blue-300/80 transition-all flex flex-col cursor-pointer transform hover:-translate-y-1"
                 >
-                  {/* Card Thumbnail / Preview Banner */}
+                  {/* Card cover */}
                   <div className="h-36 sm:h-40 bg-gradient-to-tr from-[#0c3c60] to-[#1e4e79] relative p-4 flex flex-col justify-between overflow-hidden">
-                    <div className="absolute inset-0 opacity-10 bg-[radial-gradient(#fff_1px,transparent_1px)] [background-size:16px_16px]" />
+                    {demo.coverImageUrl ? (
+                      <img
+                        src={demo.coverImageUrl}
+                        alt=""
+                        className="absolute inset-0 w-full h-full object-cover"
+                        loading="lazy"
+                      />
+                    ) : (
+                      <div className="absolute inset-0 opacity-10 bg-[radial-gradient(#fff_1px,transparent_1px)] [background-size:16px_16px]" />
+                    )}
+                    <div className="absolute inset-0 bg-gradient-to-t from-[#0c3c60]/85 via-[#0c3c60]/25 to-transparent" />
 
                     <div className="z-10 flex items-center justify-end">
                       <button
                         onClick={(e) => handleCopyLink(demo.slug || demo.id, e)}
                         className="p-1.5 rounded-lg bg-white/15 hover:bg-white/30 text-white transition-colors backdrop-blur-xs border border-white/15 cursor-pointer"
-                        title="Copy Share Link"
+                        title="Copy share link"
                       >
                         <Share2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
 
                     <div className="z-10 flex items-center justify-end">
-                      <span className="text-xs font-bold text-white/90 flex items-center gap-1 group-hover:translate-x-0.5 transition-transform">
-                        <span>Launch Walkthrough</span>
+                      <span className="text-xs font-bold text-white/95 flex items-center gap-1 group-hover:translate-x-0.5 transition-transform">
+                        <span>Open guide</span>
                         <ChevronRight className="w-3.5 h-3.5" />
                       </span>
                     </div>
@@ -559,7 +541,7 @@ export const PublicLandingPage: React.FC = () => {
                         {demo.title}
                       </h4>
                       <p className="text-xs text-slate-600 line-clamp-3 leading-relaxed">
-                        {demo.description || 'Explore this step-by-step interactive walkthrough.'}
+                        {demo.description || 'A step-by-step walkthrough for Rotaract leaders and members.'}
                       </p>
                     </div>
 
@@ -604,7 +586,7 @@ export const PublicLandingPage: React.FC = () => {
             <img src="/rsamdio.webp" alt="Rotaract South Asia MDIO" width="160" height="32" className="h-8 w-auto object-contain" />
             <div className="space-y-0.5">
               <p className="font-bold text-slate-800 text-sm">
-                NAVIGATE - An initiative by{' '}
+                NAVIGATE, an initiative by{' '}
                 <a
                   href="https://rsamdio.org"
                   target="_blank"
@@ -615,7 +597,7 @@ export const PublicLandingPage: React.FC = () => {
                 </a>
               </p>
               <p className="text-slate-500 text-xs">
-                Interactive walkthrough and resource portal for Rotaract leaders and members.
+                Hands-on walkthroughs for Rotaract officers, district teams, and members across South Asia.
               </p>
             </div>
           </div>

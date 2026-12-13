@@ -7,7 +7,7 @@ export const PrivacyPolicyPage: React.FC = () => {
   useEffect(() => {
     updatePageMetadata({
       walkthroughTitle: 'Privacy Policy',
-      description: 'Privacy Policy for NAVIGATE - An interactive guide portal by Rotaract South Asia MDIO.'
+      description: 'Privacy Policy for NAVIGATE by Rotaract South Asia MDIO.'
     });
     return () => {
       resetToDefaultMetadata();
@@ -57,13 +57,13 @@ export const PrivacyPolicyPage: React.FC = () => {
           <section className="space-y-3">
             <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
               <Lock className="w-4 h-4 text-[#0c3c60]" />
-              <span>1. Overview & Zero-Database Public Architecture</span>
+              <span>1. Overview</span>
             </h2>
             <p>
-              NAVIGATE (accessible at <code className="bg-slate-100 px-1.5 py-0.5 rounded text-[#0c3c60] font-mono text-xs">navigate.rsamdio.org</code>) is an interactive guide and walkthrough portal built for Rotaract Members, Club Leaders, and District Rotaract Representatives across South Asia.
+              NAVIGATE (at <code className="bg-slate-100 px-1.5 py-0.5 rounded text-[#0c3c60] font-mono text-xs">navigate.rsamdio.org</code>) is a guide and walkthrough portal for Rotaract members, club leaders, and District Rotaract Representatives across South Asia.
             </p>
             <p>
-              We are committed to user privacy. Public walkthrough viewers enjoy a <strong>high-performance, privacy-conscious architecture</strong>. When you browse the catalog or play an interactive guide, your actions are delivered statically via edge CDN without invasive profiling, data harvesting, or advertising tracking.
+              We take privacy seriously. When you browse the catalog or open a guide, content is served as static files from a CDN. We do not profile you for ads, harvest personal data from public viewing, or sell visitor data.
             </p>
           </section>
 
@@ -71,13 +71,13 @@ export const PrivacyPolicyPage: React.FC = () => {
           <section className="space-y-3">
             <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
               <EyeOff className="w-4 h-4 text-[#0c3c60]" />
-              <span>2. Guide Authoring & DOM Privacy Redaction</span>
+              <span>2. Guide authoring and privacy redaction</span>
             </h2>
             <p>
-              Authorized RSA MDIO creators record walkthroughs of web applications (such as My Rotary or district portals) using our specialized browser extension.
+              Authorized RSA MDIO creators record walkthroughs of tools such as My Rotary or district portals with a browser extension.
             </p>
             <p>
-              Our recording pipeline includes automated privacy redactions and manual element masking tools to ensure sensitive personal details, passwords, and private identifiers are blurred or removed prior to publication.
+              Creators can blur, hide, or rewrite sensitive fields before a guide is published, so passwords and private identifiers are not shown publicly.
             </p>
           </section>
 
@@ -85,36 +85,36 @@ export const PrivacyPolicyPage: React.FC = () => {
           <section className="space-y-3">
             <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
               <Server className="w-4 h-4 text-[#0c3c60]" />
-              <span>3. Creator Authentication & Account Data</span>
+              <span>3. Creator accounts</span>
             </h2>
             <p>
-              For authorized content authors accessing the Creator Studio:
+              For people who sign in to Creator Studio:
             </p>
             <ul className="list-disc pl-5 space-y-1.5 text-slate-600">
-              <li>Authentication is handled securely via Firebase Google Sign-In.</li>
-              <li>We store your name, email address, profile avatar, and role (Creator / Super Admin) in order to manage permissions and author credits.</li>
-              <li>Creator credentials are never shared with third parties or used for marketing purposes.</li>
+              <li>Sign-in uses Firebase Google Sign-In.</li>
+              <li>We store your name, email, profile photo, and role (Creator or Super Admin) so we can manage access and credit authors.</li>
+              <li>We do not share creator account details with third parties for marketing.</li>
             </ul>
           </section>
 
           {/* Section 4 */}
           <section className="space-y-3">
-            <h2 className="text-lg font-bold text-slate-900">4. Third-Party Infrastructure & Analytics</h2>
+            <h2 className="text-lg font-bold text-slate-900">4. Infrastructure and analytics</h2>
             <p>
-              NAVIGATE relies on standard, privacy-compliant edge infrastructure:
+              NAVIGATE uses these services:
             </p>
             <ul className="list-disc pl-5 space-y-1.5 text-slate-600">
-              <li><strong>Cloudflare R2 CDN</strong>: Serves static guide manifests and assets globally with high speed and zero-tracking.</li>
-              <li><strong>Google Firebase</strong>: Manages backend creator authentication and security policies.</li>
-              <li><strong>Google Analytics 4</strong>: Collects anonymous, aggregated usage metrics (e.g. guide page views and session counts) to help Rotaract South Asia MDIO improve educational content. No personally identifiable information or marketing profiling is collected.</li>
+              <li><strong>Cloudflare R2</strong>: Serves published guide files.</li>
+              <li><strong>Google Firebase</strong>: Creator authentication and access rules.</li>
+              <li><strong>Google Analytics 4</strong>: Anonymous usage metrics (for example page views) so RSA MDIO can improve guides. We do not collect personal marketing profiles.</li>
             </ul>
           </section>
 
           {/* Section 5 */}
           <section className="space-y-3">
-            <h2 className="text-lg font-bold text-slate-900">5. Cookies & Local Storage</h2>
+            <h2 className="text-lg font-bold text-slate-900">5. Cookies and local storage</h2>
             <p>
-              NAVIGATE does not use advertising or marketing trackers. Local storage is used for functional preferences (such as remembering search queries and audio mute state). Privacy-compliant analytics cookies may be utilized by Google Analytics for aggregate platform metrics.
+              NAVIGATE does not use advertising trackers. The browser may store simple preferences locally (such as search text or mute state). Google Analytics may use privacy-oriented cookies for aggregate site metrics.
             </p>
           </section>
 

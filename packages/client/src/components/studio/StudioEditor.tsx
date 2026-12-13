@@ -93,6 +93,7 @@ import {
   unpublishDemo,
   updateDemo,
   saveDemoAndStepsBatch,
+  mirrorDraftToLocalCache,
   generateSlugFromTitle,
   validateSlug
 } from '../../services/demoService';
@@ -575,6 +576,11 @@ export const StudioEditor: React.FC = () => {
             setDemo(d);
             updateDemo(demoId!, d).catch(() => { });
           }
+
+          // Firestore loads do not write localStorage; Test Player preview needs a local mirror.
+          if (d) {
+            mirrorDraftToLocalCache(demoId!, d, sList);
+          }
         }
       } catch (err) {
         console.error(err);
@@ -600,11 +606,13 @@ export const StudioEditor: React.FC = () => {
           (event.data?.isAppend === true || (stepsRef.current.length > 0 && tour?.steps?.length > 0));
 
         if (tour) {
-          // Always persist any snapshots coming from the extension immediately
+          // Persist extension snapshots before the canvas / Test Player can race ahead of IDB
           if (tour.snapshots) {
-            for (const [sKey, sObj] of Object.entries(tour.snapshots)) {
-              saveDOMSnapshot(demoId, sKey, sObj as any).catch(() => {});
-            }
+            await Promise.all(
+              Object.entries(tour.snapshots).map(([sKey, sObj]) =>
+                saveDOMSnapshot(demoId, sKey, sObj as any).catch(() => '')
+              )
+            );
           }
 
           if (tour.steps && tour.steps.length > 0) {
@@ -682,11 +690,12 @@ export const StudioEditor: React.FC = () => {
             setHistoryIndex(0);
             setActiveStepIndex(targetStepIdx);
 
-            // 3. Persist to Firestore and IndexedDB
+            // 3. Persist to Firestore + localStorage mirror (required for Test Player preview)
             await updateDemo(demoId, updatedDemo);
             for (const st of mergedSteps) {
               await saveStep(demoId, st);
             }
+            mirrorDraftToLocalCache(demoId, updatedDemo, mergedSteps);
 
             if (tour.snapshots) {
               const activeStepObj = mergedSteps[targetStepIdx];
@@ -1453,7 +1462,7 @@ export const StudioEditor: React.FC = () => {
     await updateDemo(demoId, {
       stepOrder: updatedSteps.map((s) => s.id)
     });
-    setTargetFeedback('Saved — step added');
+    setTargetFeedback('Saved. Step added.');
     setTimeout(() => setTargetFeedback(null), 2000);
   };
 
@@ -1851,15 +1860,24 @@ export const StudioEditor: React.FC = () => {
     }
   };
 
-  // Test Player Handler (Provides instant visual feedback & saves changes first if dirty)
+  // Test Player: always flush the local draft first. Preview reads localStorage only, so
+  // Firestore-loaded / never-saved guides fail on first open until something is saved.
   const handleTestPlayer = async () => {
-    if (isOpeningTestPlayer) return;
+    if (isOpeningTestPlayer || !demoId) return;
+    if (steps.length === 0) {
+      setStudioErrorToast('Add or import at least one step before opening Test Player.');
+      setTimeout(() => setStudioErrorToast(null), 4000);
+      return;
+    }
     setIsOpeningTestPlayer(true);
     try {
-      if (isDirty) {
-        await handleSaveAll();
+      // Keep the live canvas snapshot durable before the preview tab reads IndexedDB
+      if (currentSnapshot && activeStep) {
+        await saveDOMSnapshot(demoId, activeStep.id, currentSnapshot).catch(() => '');
       }
-      window.open(`/${demo?.slug || demoId}?preview=true`, '_blank');
+      await handleSaveAll();
+      // Prefer demo id so draft lookup is reliable even before a custom slug is set
+      window.open(`/view/${demoId}?preview=true`, '_blank');
     } catch (err) {
       console.error('Failed to open test player:', err);
     } finally {
@@ -1883,7 +1901,7 @@ export const StudioEditor: React.FC = () => {
       await unpublishDemo(demoId);
       setDemo((prev) => (prev ? { ...prev, isPublished: false, publishedManifestUrl: undefined } : prev));
       setPublishedUrl('');
-      setTargetFeedback('Walkthrough unpublished — now a draft');
+      setTargetFeedback('Walkthrough unpublished. It is a draft again.');
       setTimeout(() => setTargetFeedback(null), 3000);
     } catch (err: any) {
       setStudioErrorToast(err.message || 'Failed to unpublish walkthrough');

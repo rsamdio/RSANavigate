@@ -949,11 +949,18 @@ export const Dashboard: React.FC<DashboardProps> = ({ user, onOpenAuth }) => {
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>
 
-                        {/* Standalone Player */}
+                        {/* Test / Public Player — drafts use preview so local snapshots load */}
                         <button
-                          onClick={() => window.open(`/${demo.slug || demo.id}`, '_blank')}
+                          onClick={() =>
+                            window.open(
+                              demo.isPublished
+                                ? `/${demo.slug || demo.id}`
+                                : `/view/${demo.id}?preview=true`,
+                              '_blank'
+                            )
+                          }
                           className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors border border-slate-200 cursor-pointer"
-                          title="Preview Public Player"
+                          title={demo.isPublished ? 'Open Public Player' : 'Open Test Player (draft preview)'}
                         >
                           <Play className="w-3.5 h-3.5 fill-current" />
                         </button>
@@ -1159,12 +1166,19 @@ export const Dashboard: React.FC<DashboardProps> = ({ user, onOpenAuth }) => {
                     </button>
 
                     <button
-                      onClick={() => window.open(`/${demo.slug || demo.id}`, '_blank')}
+                      onClick={() =>
+                        window.open(
+                          demo.isPublished
+                            ? `/${demo.slug || demo.id}`
+                            : `/view/${demo.id}?preview=true`,
+                          '_blank'
+                        )
+                      }
                       className="py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors border border-slate-200 cursor-pointer"
-                      title="Preview Player"
+                      title={demo.isPublished ? 'Open Public Player' : 'Open Test Player (draft preview)'}
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
-                      <span>Play</span>
+                      <span>{demo.isPublished ? 'Play' : 'Test'}</span>
                     </button>
                   </div>
                 </div>
