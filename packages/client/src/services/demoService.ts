@@ -852,20 +852,24 @@ export function mirrorDraftToLocalCache(
   const existingLocal = demoMap[demoId];
   const now = Date.now();
 
-  demoMap[demoId] = {
+  const defaults: DemoDocument = {
     id: demoId,
     title: 'Walkthrough',
     description: '',
     authorId: 'creator',
     createdAt: now,
+    updatedAt: now,
     stepOrder: steps.map((s) => s.id),
-    isPublished: false,
+    isPublished: false
+  };
+  demoMap[demoId] = {
+    ...defaults,
     ...(existingLocal || {}),
     ...demoUpdates,
     id: demoId,
     stepOrder: demoUpdates.stepOrder || steps.map((s) => s.id),
     updatedAt: now
-  } as DemoDocument;
+  };
   localStorage.setItem(LOCAL_STORAGE_DEMOS_KEY, JSON.stringify(demoMap));
 
   const stepsRaw = localStorage.getItem(LOCAL_STORAGE_STEPS_KEY);
