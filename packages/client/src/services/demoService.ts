@@ -338,42 +338,72 @@ export function generateSlugFromTitle(title: string): string {
 /**
  * Fetch a single Demo by ID or Slug
  */
+/**
+ * Pick the freshest demo document among candidates (by updatedAt).
+ * Used so publish/read paths never silently prefer a stale Firestore draft over a newer local save.
+ */
+function pickFreshestDemo(...candidates: Array<DemoDocument | null | undefined>): DemoDocument | null {
+  let best: DemoDocument | null = null;
+  for (const candidate of candidates) {
+    if (!candidate?.id) continue;
+    if (isDemoDeleted(candidate.id)) continue;
+    if (!best || (candidate.updatedAt || 0) >= (best.updatedAt || 0)) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
 export async function getDemo(demoIdOrSlug: string): Promise<DemoDocument | null> {
   if (isDemoDeleted(demoIdOrSlug)) return null;
 
+  let firestoreDemo: DemoDocument | null = null;
   if (db && isFirebaseConfigured()) {
     try {
       const docRef = doc(db, 'demos', demoIdOrSlug);
       const snapshot = await getDoc(docRef);
       if (snapshot.exists()) {
-        return { id: snapshot.id, ...snapshot.data() } as DemoDocument;
-      }
-
-      // Check by slug in Firestore
-      const q = query(collection(db, 'demos'), where('slug', '==', demoIdOrSlug));
-      const qSnap = await getDocs(q);
-      if (!qSnap.empty) {
-        const first = qSnap.docs[0];
-        return { id: first.id, ...first.data() } as DemoDocument;
+        firestoreDemo = { id: snapshot.id, ...snapshot.data() } as DemoDocument;
+      } else {
+        // Check by slug in Firestore
+        const q = query(collection(db, 'demos'), where('slug', '==', demoIdOrSlug));
+        const qSnap = await getDocs(q);
+        if (!qSnap.empty) {
+          const first = qSnap.docs[0];
+          firestoreDemo = { id: first.id, ...first.data() } as DemoDocument;
+        }
       }
     } catch (e) {
       console.warn('Firestore getDoc/query failed:', e);
     }
   }
 
+  let localDemo: DemoDocument | null = null;
   const raw = localStorage.getItem(LOCAL_STORAGE_DEMOS_KEY);
   if (raw) {
-    const map: Record<string, DemoDocument> = JSON.parse(raw);
-    if (map[demoIdOrSlug]) return map[demoIdOrSlug];
-    const foundBySlug = Object.values(map).find((d) => d.slug === demoIdOrSlug);
-    if (foundBySlug) return foundBySlug;
+    try {
+      const map: Record<string, DemoDocument> = JSON.parse(raw);
+      localDemo =
+        map[demoIdOrSlug] ||
+        Object.values(map).find((d) => d.slug === demoIdOrSlug) ||
+        (firestoreDemo ? map[firestoreDemo.id] : undefined) ||
+        null;
+    } catch {}
   }
 
-  // Fallback: Check high-capacity IndexedDB
-  const idbDraft = await getIdbDraft(demoIdOrSlug);
-  if (idbDraft?.demo) return idbDraft.demo;
+  let idbDemo: DemoDocument | null = null;
+  try {
+    const idbDraft = await getIdbDraft(demoIdOrSlug);
+    if (idbDraft?.demo) idbDemo = idbDraft.demo;
+    if (!idbDemo && firestoreDemo?.id) {
+      const byId = await getIdbDraft(firestoreDemo.id);
+      if (byId?.demo) idbDemo = byId.demo;
+    }
+  } catch {}
 
-  return null;
+  const best = pickFreshestDemo(firestoreDemo, localDemo, idbDemo);
+  if (best && isDemoDeleted(best.id)) return null;
+  return best;
 }
 
 /**
@@ -706,54 +736,117 @@ export async function duplicateDemo(demoId: string): Promise<DemoDocument> {
 /**
  * Get all steps for a demo
  */
-export async function getSteps(demoId: string): Promise<StepDocument[]> {
-  let steps: StepDocument[] = [];
+/**
+ * Order steps by demo.stepOrder, then append any orphans so publish/UI never silently drop steps.
+ */
+function orderStepsWithOrphans(steps: StepDocument[], stepOrder?: string[]): StepDocument[] {
+  if (!steps.length) return [];
+  if (!stepOrder || stepOrder.length === 0) {
+    return [...steps]
+      .sort((a, b) => (a.stepNumber || 0) - (b.stepNumber || 0))
+      .map((s, idx) => ({ ...s, stepNumber: idx + 1 }));
+  }
 
+  const stepMap = new Map(steps.map((s) => [s.id, s]));
+  const ordered: StepDocument[] = [];
+  const seen = new Set<string>();
+
+  for (const id of stepOrder) {
+    const step = stepMap.get(id);
+    if (step && !seen.has(id)) {
+      ordered.push(step);
+      seen.add(id);
+    }
+  }
+  for (const step of steps) {
+    if (!seen.has(step.id)) {
+      ordered.push(step);
+      seen.add(step.id);
+    }
+  }
+  return ordered.map((s, idx) => ({ ...s, stepNumber: idx + 1 }));
+}
+
+export async function getSteps(demoId: string): Promise<StepDocument[]> {
+  let firestoreSteps: StepDocument[] = [];
   if (db && isFirebaseConfigured()) {
     try {
       const snapshot = await getDocs(collection(db, 'demos', demoId, 'steps'));
-      steps = snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as StepDocument));
+      firestoreSteps = snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as StepDocument));
     } catch (e) {
       console.warn('Firestore getSteps failed:', e);
     }
   }
 
-  if (steps.length === 0) {
+  let localSteps: StepDocument[] = [];
+  try {
     const stepsRaw = localStorage.getItem(LOCAL_STORAGE_STEPS_KEY);
     if (stepsRaw) {
       const stepsMap: Record<string, StepDocument[]> = JSON.parse(stepsRaw);
-      if (stepsMap[demoId] && stepsMap[demoId].length > 0) {
-        steps = stepsMap[demoId];
-      }
+      if (stepsMap[demoId]?.length) localSteps = stepsMap[demoId];
     }
+  } catch {}
+
+  let idbSteps: StepDocument[] = [];
+  try {
+    const idbDraft = await getIdbDraft(demoId);
+    if (idbDraft?.steps?.length) idbSteps = idbDraft.steps;
+  } catch {}
+
+  // Resolve which draft is freshest so a timed-out Firestore write cannot shadow local deletes/adds.
+  let localDemoUpdatedAt = 0;
+  let firestoreDemoUpdatedAt = 0;
+  try {
+    const raw = localStorage.getItem(LOCAL_STORAGE_DEMOS_KEY);
+    if (raw) {
+      const map: Record<string, DemoDocument> = JSON.parse(raw);
+      localDemoUpdatedAt = map[demoId]?.updatedAt || 0;
+    }
+  } catch {}
+  if (db && isFirebaseConfigured()) {
+    try {
+      const snap = await getDoc(doc(db, 'demos', demoId));
+      if (snap.exists()) firestoreDemoUpdatedAt = (snap.data() as DemoDocument).updatedAt || 0;
+    } catch {}
   }
 
-  if (steps.length === 0) {
-    const idbDraft = await getIdbDraft(demoId);
-    if (idbDraft?.steps && idbDraft.steps.length > 0) {
-      steps = idbDraft.steps;
+  let steps: StepDocument[] = [];
+  const localIsAuthoritative =
+    localSteps.length > 0 && localDemoUpdatedAt > 0 && localDemoUpdatedAt >= firestoreDemoUpdatedAt;
+
+  if (localIsAuthoritative) {
+    // Local mirror from saveDemoAndStepsBatch is a full list — trust it for adds AND deletes.
+    steps = localSteps;
+  } else if (firestoreSteps.length > 0) {
+    const merged = new Map<string, StepDocument>();
+    for (const s of firestoreSteps) merged.set(s.id, s);
+    for (const s of localSteps) {
+      const existing = merged.get(s.id);
+      if (!existing || (s.updatedAt || 0) >= (existing.updatedAt || 0)) {
+        merged.set(s.id, s);
+      }
     }
+    for (const s of idbSteps) {
+      const existing = merged.get(s.id);
+      if (!existing || (s.updatedAt || 0) >= (existing.updatedAt || 0)) {
+        merged.set(s.id, s);
+      }
+    }
+    steps = Array.from(merged.values());
+  } else if (localSteps.length > 0) {
+    steps = localSteps;
+  } else {
+    steps = idbSteps;
   }
 
   if (steps.length === 0) return [];
 
-  // Sort strictly according to demo.stepOrder if present
   try {
     const demo = await getDemo(demoId);
-    if (demo && demo.stepOrder && demo.stepOrder.length > 0) {
-      const stepMap = new Map(steps.map((s) => [s.id, s]));
-      const orderedSteps: StepDocument[] = [];
-      for (const id of demo.stepOrder) {
-        if (stepMap.has(id)) {
-          orderedSteps.push(stepMap.get(id)!);
-          stepMap.delete(id);
-        }
-      }
-      return orderedSteps.map((s, idx) => ({ ...s, stepNumber: idx + 1 }));
-    }
-  } catch (e) {}
-
-  return steps.sort((a, b) => a.stepNumber - b.stepNumber).map((s, idx) => ({ ...s, stepNumber: idx + 1 }));
+    return orderStepsWithOrphans(steps, demo?.stepOrder);
+  } catch {
+    return orderStepsWithOrphans(steps);
+  }
 }
 
 /**
@@ -1346,6 +1439,51 @@ async function uploadSnapshotViaPresign(
 }
 
 /**
+ * Bounded parallelism for publish snapshot uploads.
+ * Keys on R2 are per-stepId (`demos/{demoId}/snapshots/{stepId}.json`), so upload
+ * completion order must NOT affect manifest step sequence (that stays orderedSteps).
+ * Concurrency is capped conservatively to avoid CF/R2 rate flaps — correctness > speed.
+ */
+const PUBLISH_UPLOAD_CONCURRENCY = 3;
+
+/**
+ * Run async work over `items` with a fixed pool. Results are stored by input index
+ * so output order always matches input order regardless of completion order.
+ * Each item is isolated: a thrown worker error becomes a rejected Promise for that
+ * slot only after the pool drains via Promise.allSettled semantics inside — callers
+ * should still wrap their own typed error results for fail-closed publish.
+ */
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results: R[] = new Array(items.length);
+  let nextIndex = 0;
+  const runWorker = async () => {
+    while (true) {
+      // Claim index synchronously (JS is single-threaded between awaits).
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= items.length) return;
+      results[index] = await worker(items[index], index);
+    }
+  };
+  const poolSize = Math.min(Math.max(1, concurrency), items.length);
+  await Promise.all(Array.from({ length: poolSize }, () => runWorker()));
+  // Integrity: every slot must be filled (worker must not throw past this helper).
+  for (let i = 0; i < results.length; i++) {
+    if (results[i] === undefined) {
+      throw new Error(
+        `Publish integrity error: snapshot worker left a hole at step index ${i + 1}. Retry publish.`
+      );
+    }
+  }
+  return results;
+}
+
+/**
  * Publish Tour Manifest to R2 (Zero-Database Public Pipeline)
  */
 export async function publishDemo(
@@ -1367,15 +1505,32 @@ export async function publishDemo(
   if (steps.length === 0) throw new Error('Cannot publish demo without steps');
 
   onProgress?.(25, 'Ordering steps and verifying navigation flows...');
-  // Order steps according to demo.stepOrder
-  const orderedSteps: StepDocument[] = [];
-  if (demo.stepOrder && demo.stepOrder.length > 0) {
-    demo.stepOrder.forEach((id) => {
-      const step = steps.find((s) => s.id === id);
-      if (step) orderedSteps.push(step);
-    });
-  } else {
-    orderedSteps.push(...steps);
+  // getSteps already merges local+cloud and appends stepOrder orphans.
+  // Freeze that sequence BEFORE any parallel I/O — upload concurrency must not reorder it.
+  const orderedSteps = orderStepsWithOrphans(steps, demo.stepOrder);
+
+  if (orderedSteps.length === 0) {
+    throw new Error('Cannot publish demo without steps');
+  }
+
+  // Fail closed on broken branch targets (deleted / unknown step IDs)
+  const publishedStepIds = new Set(orderedSteps.map((s) => s.id));
+  const brokenJumps: string[] = [];
+  for (const step of orderedSteps) {
+    for (const action of step.actions || []) {
+      if (action.actionType === 'jumpToStep' && action.targetStepId) {
+        if (!publishedStepIds.has(action.targetStepId)) {
+          brokenJumps.push(
+            `"${step.title || step.id}" → missing target "${action.targetStepId}"`
+          );
+        }
+      }
+    }
+  }
+  if (brokenJumps.length > 0) {
+    throw new Error(
+      `Publish blocked: jump-to-step actions point at missing steps. Fix or remove: ${brokenJumps.slice(0, 3).join('; ')}${brokenJumps.length > 3 ? '…' : ''}`
+    );
   }
 
   const stepManifests: StepManifest[] = orderedSteps.map((step, idx) => ({
@@ -1410,6 +1565,16 @@ export async function publishDemo(
     snapshotUrl: step.snapshotUrl
   }));
 
+  // Freeze sequence for the Edge rewrite: stepIndex must match viewer order 0..N-1
+  for (let i = 0; i < stepManifests.length; i++) {
+    if (stepManifests[i].stepIndex !== i || stepManifests[i].stepId !== orderedSteps[i].id) {
+      throw new Error('Publish integrity error: step sequence drifted before upload. Retry publish.');
+    }
+  }
+
+  // Keep published stepOrder aligned with manifest so Edge catalog stepCount stays accurate
+  const publishedStepOrder = orderedSteps.map((s) => s.id);
+
   const manifest: TourManifest = {
     version: '1.0.0',
     demoId: demo.id,
@@ -1431,46 +1596,147 @@ export async function publishDemo(
 
   // Collect snapshots from IDB/local first. Do NOT ship every DOM blob through the callable —
   // large multi-step guides exceed Cloud Functions request limits and surface as bogus CORS errors.
+  // Parallel uploads are keyed by stepId; R2 object paths are independent of completion order.
   const MAX_CALLABLE_SNAPSHOT_BYTES = 3.5 * 1024 * 1024;
   const snapshotsForCallable: Record<string, DOMSnapshot> = {};
   let callableBytes = 0;
   let uploadedViaPresign = 0;
   let missingSnapshots = 0;
+  let completedPacks = 0;
+  const totalSteps = orderedSteps.length;
 
-  for (let i = 0; i < orderedSteps.length; i++) {
-    const step = orderedSteps[i];
-    const progressPercent = 30 + Math.round(((i + 1) / orderedSteps.length) * 30);
-    onProgress?.(
-      progressPercent,
-      `Packaging DOM snapshot ${i + 1} of ${orderedSteps.length}...`
-    );
+  onProgress?.(
+    30,
+    `Uploading screen snapshots (up to ${PUBLISH_UPLOAD_CONCURRENCY} at a time; order preserved in manifest)...`
+  );
 
-    const snap = await getDOMSnapshot(step.snapshotUrl, demoId, step.id);
-    if (!snap) {
-      missingSnapshots += 1;
-      continue;
-    }
+  type PackResult =
+    | { kind: 'missing'; stepId: string }
+    | { kind: 'presign'; stepId: string }
+    | { kind: 'callable'; stepId: string; snap: DOMSnapshot; size: number }
+    | { kind: 'failed'; stepId: string; title: string; message: string };
 
-    // Prefer Edge upload via short-lived presigned PUT (ADR-002). Retries absorb transient TLS resets.
-    const edged = await uploadSnapshotViaPresign(demoId, step.id, snap);
-    if (edged) {
-      uploadedViaPresign += 1;
-    } else {
-      const size = JSON.stringify(snap).length;
-      if (callableBytes + size <= MAX_CALLABLE_SNAPSHOT_BYTES) {
-        snapshotsForCallable[step.id] = snap;
-        callableBytes += size;
-      } else {
-        throw new Error(
-          `Publish blocked: could not upload snapshot for step "${step.title || step.id}" to R2, and the remaining payload is too large for a single publish request. Check your connection and try again.`
+  const packResults = await mapWithConcurrency(
+    orderedSteps,
+    PUBLISH_UPLOAD_CONCURRENCY,
+    async (step): Promise<PackResult> => {
+      try {
+        onProgress?.(
+          30 + Math.round((completedPacks / Math.max(totalSteps, 1)) * 30),
+          `Loading snapshot for "${step.title || step.id}"...`
         );
+        const snap = await getDOMSnapshot(step.snapshotUrl, demoId, step.id);
+        if (!snap) {
+          completedPacks += 1;
+          return { kind: 'missing', stepId: step.id };
+        }
+
+        onProgress?.(
+          30 + Math.round((completedPacks / Math.max(totalSteps, 1)) * 30),
+          `Uploading "${step.title || step.id}" to Edge (${completedPacks + 1}/${totalSteps})...`
+        );
+        // Prefer Edge upload via short-lived presigned PUT (ADR-002). Retries absorb transient TLS resets.
+        const edged = await uploadSnapshotViaPresign(demoId, step.id, snap);
+        completedPacks += 1;
+        onProgress?.(
+          30 + Math.round((completedPacks / Math.max(totalSteps, 1)) * 30),
+          edged
+            ? `Edge upload complete ${completedPacks} of ${totalSteps}...`
+            : `Edge upload deferred ${completedPacks} of ${totalSteps} (callable fallback)...`
+        );
+        if (edged) return { kind: 'presign', stepId: step.id };
+
+        const size = JSON.stringify(snap).length;
+        return { kind: 'callable', stepId: step.id, snap, size };
+      } catch (err: any) {
+        completedPacks += 1;
+        onProgress?.(
+          30 + Math.round((completedPacks / Math.max(totalSteps, 1)) * 30),
+          `Snapshot issue (${completedPacks} of ${totalSteps})...`
+        );
+        return {
+          kind: 'failed',
+          stepId: step.id,
+          title: step.title || step.id,
+          message: err?.message || String(err)
+        };
+      }
+    }
+  );
+
+  if (packResults.length !== orderedSteps.length) {
+    throw new Error(
+      'Publish integrity error: snapshot pack result count does not match step count. Retry publish.'
+    );
+  }
+
+  // Merge outcomes in manifest order (index 0..N-1). Callable budget is applied in sequence
+  // so earlier steps keep priority if we must fall back to the callable payload.
+  const accountedStepIds = new Set<string>();
+  for (let i = 0; i < packResults.length; i++) {
+    const result = packResults[i];
+    const expectedStep = orderedSteps[i];
+    if (!result || result.stepId !== expectedStep.id) {
+      throw new Error(
+        `Publish integrity error: pack result at index ${i} does not match step "${expectedStep.title || expectedStep.id}". Retry publish.`
+      );
+    }
+    accountedStepIds.add(result.stepId);
+
+    switch (result.kind) {
+      case 'missing':
+        missingSnapshots += 1;
+        break;
+      case 'presign':
+        uploadedViaPresign += 1;
+        break;
+      case 'callable': {
+        if (callableBytes + result.size <= MAX_CALLABLE_SNAPSHOT_BYTES) {
+          snapshotsForCallable[result.stepId] = result.snap;
+          callableBytes += result.size;
+        } else {
+          throw new Error(
+            `Publish blocked: could not upload snapshot for step "${expectedStep.title || expectedStep.id}" to R2, and the remaining payload is too large for a single publish request. Check your connection and try again.`
+          );
+        }
+        break;
+      }
+      case 'failed':
+        throw new Error(
+          `Publish blocked: failed while packaging step "${result.title}". ${result.message}`
+        );
+      default: {
+        const _exhaustive: never = result;
+        void _exhaustive;
+        break;
       }
     }
   }
 
-  if (missingSnapshots === orderedSteps.length) {
+  if (accountedStepIds.size !== orderedSteps.length) {
     throw new Error(
-      'Publish blocked: no DOM snapshots found for this guide. Open each step in Studio once so snapshots load, then publish again.'
+      'Publish integrity error: not every step received a snapshot outcome. Retry publish.'
+    );
+  }
+
+  // Fail closed: any missing snapshot would become a live R2 404 after CF URL rewrite.
+  if (missingSnapshots > 0) {
+    const missingTitles = packResults
+      .map((result, i) => (result.kind === 'missing' ? orderedSteps[i].title || orderedSteps[i].id : null))
+      .filter((t): t is string => Boolean(t));
+    throw new Error(
+      `Publish blocked: ${missingSnapshots} step(s) have no DOM snapshot (${missingTitles.slice(0, 4).join(', ')}${missingTitles.length > 4 ? '…' : ''}). Open each step in Studio once so the screen loads, then publish again.`
+    );
+  }
+
+  // Every non-missing step must be on Edge (presign) or in the callable payload.
+  for (let i = 0; i < packResults.length; i++) {
+    const result = packResults[i];
+    if (result.kind === 'presign') continue;
+    if (result.kind === 'callable' && snapshotsForCallable[result.stepId]) continue;
+    const step = orderedSteps[i];
+    throw new Error(
+      `Publish blocked: step "${step.title || step.id}" has no secured snapshot on Edge. Retry publish.`
     );
   }
 
@@ -1500,14 +1766,28 @@ export async function publishDemo(
     );
   }
 
-  onProgress?.(90, 'Updating Edge directory catalog & locking published state...');
+  // Manifest may already be live while catalog sync soft-failed — recover via catalogOnly.
+  if (fnRes.catalogSynced === false) {
+    onProgress?.(88, 'Guide assets are live — retrying public directory catalog sync...');
+    try {
+      const catalogRes = await callPublishTourManifest(demoId, undefined, {}, true);
+      if (!catalogRes?.success) {
+        throw new Error('catalog-only sync did not report success');
+      }
+    } catch (err: any) {
+      throw new Error(
+        `Guide is uploaded, but the public directory catalog failed to update (${err?.message || 'unknown error'}). Open the guide by URL, then retry Publish to refresh the catalog.`
+      );
+    }
+  }
 
-  const vanityPath = demo.slug || demoId;
+  onProgress?.(92, 'Locking published state and aligning step order...');
 
-  // Update demo document in Firestore/LocalStorage
+  // Update demo document in Firestore/LocalStorage (include published stepOrder for catalog counts)
   await updateDemo(demoId, {
     isPublished: true,
-    publishedManifestUrl: manifestUrl
+    publishedManifestUrl: manifestUrl,
+    stepOrder: publishedStepOrder
   });
 
   // Cache the Edge-rewritten manifest (versioned snapshot URLs) when the callable returns it

@@ -2,7 +2,14 @@ import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
-import { S3Client, PutObjectCommand, DeleteObjectCommand, DeleteObjectsCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
+import {
+  S3Client,
+  PutObjectCommand,
+  DeleteObjectCommand,
+  DeleteObjectsCommand,
+  ListObjectsV2Command,
+  HeadObjectCommand
+} from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 initializeApp();
@@ -308,7 +315,25 @@ export const publishTourManifest = onCall(HEAVY_CALL_OPTS, async (request) => {
   const cleanPublicUrl = publicUrl.replace(/\/$/, '');
 
   if (catalogOnly) {
-    await syncCatalogToR2(client, bucketName, publicUrl);
+    let catalogSynced = false;
+    let lastErr: unknown = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        await syncCatalogToR2(client, bucketName, publicUrl);
+        catalogSynced = true;
+        break;
+      } catch (err) {
+        lastErr = err;
+        console.error(`[publishTourManifest] catalogOnly attempt ${attempt}/3 failed:`, err);
+        if (attempt < 3) await new Promise((r) => setTimeout(r, 250 * attempt));
+      }
+    }
+    if (!catalogSynced) {
+      throw new HttpsError(
+        'internal',
+        `Edge catalog sync failed after retries: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`
+      );
+    }
     return { success: true, catalogSynced: true };
   }
 
@@ -333,6 +358,7 @@ export const publishTourManifest = onCall(HEAVY_CALL_OPTS, async (request) => {
   );
 
   // 1. Upload all provided step DOM snapshots to R2
+  const securedStepIds = new Set<string>();
   const snapshotEntries = Object.entries(snapshots as Record<string, any>);
   for (const [stepId, snapObj] of snapshotEntries) {
     if (snapObj) {
@@ -346,45 +372,75 @@ export const publishTourManifest = onCall(HEAVY_CALL_OPTS, async (request) => {
           CacheControl: SNAPSHOT_CACHE_CONTROL
         })
       );
+      securedStepIds.add(stepId);
     }
   }
 
-  // 1.5 Fallback check: if any step in manifest was not in snapshots map, retrieve from Firestore/Storage
+  // 1.5 For steps not in the callable payload: recover from Firestore/Storage, or verify
+  // the client already presigned-PUT the canonical R2 object. Never invent public URLs for holes.
   if (manifest.steps && Array.isArray(manifest.steps)) {
     for (const step of manifest.steps) {
       const stepId = step.stepId || step.id;
-      if (stepId && !snapshots[stepId]) {
+      if (!stepId || securedStepIds.has(stepId)) continue;
+
+      let secured = false;
+      try {
+        const docSnap = await db.collection('demos').doc(demoId).collection('snapshots').doc(stepId).get();
+        let snapData = docSnap.data()?.snapshot;
+        if (!snapData) {
+          const bucket = getStorage().bucket();
+          const file = bucket.file(`drafts/${demoId}/snapshots/${stepId}.json`);
+          const [exists] = await file.exists();
+          if (exists) {
+            const [contents] = await file.download();
+            snapData = JSON.parse(contents.toString('utf-8'));
+          }
+        }
+        if (snapData) {
+          await client.send(
+            new PutObjectCommand({
+              Bucket: bucketName,
+              Key: `demos/${demoId}/snapshots/${stepId}.json`,
+              Body: JSON.stringify(snapData),
+              ContentType: 'application/json',
+              CacheControl: SNAPSHOT_CACHE_CONTROL
+            })
+          );
+          secured = true;
+        }
+      } catch (err) {
+        console.warn(`Fallback R2 snapshot sync notice for step ${stepId}:`, err);
+      }
+
+      if (!secured) {
         try {
-          const docSnap = await db.collection('demos').doc(demoId).collection('snapshots').doc(stepId).get();
-          let snapData = docSnap.data()?.snapshot;
-          if (!snapData) {
-            const bucket = getStorage().bucket();
-            const file = bucket.file(`drafts/${demoId}/snapshots/${stepId}.json`);
-            const [exists] = await file.exists();
-            if (exists) {
-              const [contents] = await file.download();
-              snapData = JSON.parse(contents.toString('utf-8'));
-            }
-          }
-          if (snapData) {
-            await client.send(
-              new PutObjectCommand({
-                Bucket: bucketName,
-                Key: `demos/${demoId}/snapshots/${stepId}.json`,
-                Body: JSON.stringify(snapData),
-                ContentType: 'application/json',
-                CacheControl: SNAPSHOT_CACHE_CONTROL
-              })
-            );
-          }
-        } catch (err) {
-          console.warn(`Fallback R2 snapshot sync notice for step ${stepId}:`, err);
+          await client.send(
+            new HeadObjectCommand({
+              Bucket: bucketName,
+              Key: `demos/${demoId}/snapshots/${stepId}.json`
+            })
+          );
+          secured = true;
+        } catch {
+          // Object missing on Edge
         }
       }
+
+      if (secured) securedStepIds.add(stepId);
+    }
+
+    const missingSteps = manifest.steps
+      .map((s: any) => s.stepId || s.id)
+      .filter((id: unknown): id is string => typeof id === 'string' && id.length > 0 && !securedStepIds.has(id));
+    if (missingSteps.length > 0) {
+      throw new HttpsError(
+        'failed-precondition',
+        `Publish blocked: ${missingSteps.length} step snapshot(s) missing on Edge (${missingSteps.slice(0, 4).join(', ')}${missingSteps.length > 4 ? '…' : ''}). Open those steps in Studio and retry.`
+      );
     }
   }
 
-  // 2. Absolute R2 snapshot URLs with cache-bust so returning viewers skip stale CDN/IDB entries
+  // 2. Absolute R2 snapshot URLs with cache-bust (only after every step is secured above)
   if (manifest.steps && Array.isArray(manifest.steps)) {
     for (const step of manifest.steps) {
       const stepId = step.stepId || step.id;
@@ -410,22 +466,49 @@ export const publishTourManifest = onCall(HEAVY_CALL_OPTS, async (request) => {
 
   const finalPublicManifestUrl = `${cleanPublicUrl}/${key}`;
 
-  // 4. Update Firestore demo status
+  // 4. Update Firestore demo status + align stepOrder to published manifest sequence
+  // so catalog stepCount matches the live player (not a stale draft stepOrder).
+  const publishedStepOrder = Array.isArray(manifest.steps)
+    ? manifest.steps
+        .map((s: any) => s.stepId || s.id)
+        .filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
+    : [];
+
   await db.collection('demos').doc(demoId).set(
     {
       isPublished: true,
       publishedManifestUrl: finalPublicManifestUrl,
-      updatedAt: Date.now()
+      updatedAt: Date.now(),
+      ...(publishedStepOrder.length > 0 ? { stepOrder: publishedStepOrder } : {})
     },
     { merge: true }
   );
 
-  // 5. Update static edge catalog on R2 (fail closed — do not claim publish if catalog is stale)
-  try {
-    await syncCatalogToR2(client, bucketName, cleanPublicUrl);
-  } catch (err) {
-    console.error(`[publishTourManifest] catalog sync failed for ${demoId}:`, err);
-    throw new HttpsError('internal', 'Published assets uploaded but edge catalog sync failed. Retry publish.');
+  // 5. Sync static edge catalog on R2 (retry). Manifest is already live — do not throw away
+  // a successful Edge publish; return catalogSynced:false so the client can catalogOnly-retry.
+  let catalogSynced = false;
+  let lastCatalogError: unknown = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      await syncCatalogToR2(client, bucketName, cleanPublicUrl);
+      catalogSynced = true;
+      break;
+    } catch (err) {
+      lastCatalogError = err;
+      console.error(
+        `[publishTourManifest] catalog sync attempt ${attempt}/3 failed for ${demoId}:`,
+        err
+      );
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, 250 * attempt));
+      }
+    }
+  }
+  if (!catalogSynced) {
+    console.error(
+      `[publishTourManifest] catalog sync exhausted retries for ${demoId}:`,
+      lastCatalogError
+    );
   }
 
   // 6. Push real-time update to IndexNow search engines (Bing, Yandex, etc.)
@@ -443,6 +526,7 @@ export const publishTourManifest = onCall(HEAVY_CALL_OPTS, async (request) => {
   return {
     success: true,
     manifestUrl: finalPublicManifestUrl,
+    catalogSynced,
     // Return rewritten manifest (versioned snapshot URLs) so clients cache the live Edge shape
     manifest
   };

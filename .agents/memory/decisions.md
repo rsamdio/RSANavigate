@@ -141,5 +141,18 @@ This document stores key architectural decisions made during development to pres
   3. Keep filtering subscribed Firestore results through `isDemoDeleted`.
 * **Consequence**: Deletes stay deleted across tabs and re-login; dashboard merge cannot resurrect cloud documents from leftover local caches.
 
+---
+
+## ADR-012: Bounded-Parallel Publish Snapshot Uploads (Correctness-First)
+* **Status**: Accepted & Active
+* **Context**: Publish wall-clock time was dominated by sequential per-step `getPresignedUploadUrl` + R2 PUT loops. Parallelism must not reorder viewer steps or silently publish broken snapshot URLs.
+* **Decision**:
+  1. `getDemo` / `getSteps` pick the freshest local vs Firestore draft; `orderStepsWithOrphans` never drops steps missing from `stepOrder`.
+  2. Build and freeze `orderedSteps` / `stepManifests` *before* parallel I/O; concurrency **3**; results by input index; R2 keys per-`stepId`.
+  3. Fail closed on any missing snapshot, broken `jumpToStep` targets, or steps not on Edge/callable; CF verifies via callable upload, Firestore/Storage fallback, or `HeadObject` before rewriting URLs.
+  4. Catalog sync retries 3×; soft `catalogSynced:false` lets the client `catalogOnly`-retry instead of lying that publish failed while the tour is live.
+  5. Studio `executePublish` re-saves (including active canvas snapshot) at confirm time; progress text reflects load vs upload phases.
+* **Consequence**: Parallel publish stays fast without sacrificing draft freshness, step sequence, or Edge snapshot integrity.
+
 
 

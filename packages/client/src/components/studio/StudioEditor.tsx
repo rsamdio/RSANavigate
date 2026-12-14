@@ -53,7 +53,8 @@ import {
   Image as ImageIcon,
   Upload,
   Video,
-  X
+  X,
+  Loader2
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import {
@@ -177,6 +178,8 @@ export const StudioEditor: React.FC = () => {
   const [elementDefaultsTab, setElementDefaultsTab] = useState<'tooltip' | 'beacon' | 'modal'>('tooltip');
   const [canvasMode, setCanvasMode] = useState<'target' | 'addStep' | 'domEdit' | 'browse'>('target');
   const [targetFeedback, setTargetFeedback] = useState<string | null>(null);
+  /** Blocks add/duplicate while snapshot clone + persist run; drives visible status. */
+  const [stepMutationStatus, setStepMutationStatus] = useState<string | null>(null);
   const [manualSelectorInput, setManualSelectorInput] = useState<string>('');
   const [canvasViewport, setCanvasViewport] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
   const [viewportScaleMode, setViewportScaleMode] = useState<'fit' | '100'>('fit');
@@ -1159,75 +1162,94 @@ export const StudioEditor: React.FC = () => {
     };
   };
 
+  /** Insert a step immediately after `afterIndex` (same placement rules as duplicate). */
+  const insertStepAfter = (list: StepDocument[], newStep: StepDocument, afterIndex: number) => {
+    const insertPosition = Math.min(Math.max(afterIndex + 1, 0), list.length);
+    const inserted = [...list];
+    inserted.splice(insertPosition, 0, { ...newStep, stepNumber: insertPosition + 1 });
+    const updatedSteps = inserted.map((s, idx) => ({ ...s, stepNumber: idx + 1 }));
+    return { updatedSteps, insertPosition };
+  };
+
   // Create a brand new step anchored directly to a clicked element on screen
   const handleCreateStepAtElement = async (selector: string, coords: TargetCoordinates) => {
-    if (!demoId) return;
+    if (!demoId || stepMutationStatus) return;
 
-    const newStepId = `step_${Date.now()}_${steps.length + 1}`;
-    const starterSnapshot = currentSnapshot || createDefaultBlankSnapshot(newStepId);
-    const snapshotUrl = await saveDOMSnapshot(demoId, newStepId, starterSnapshot);
-
-    const defaults = demo?.defaultStepSettings;
-    const defaultStepType = defaults?.stepType || 'tooltip';
-    const themeColor = defaults?.themeColor || demo?.theme?.primaryColor || '#0c3c60';
-    let seededPlacement: HotspotPlacement = defaults?.tooltipDefaults?.placement || defaults?.placement || 'bottom';
-    let seededCardStyle: 'solid' | 'glass' | 'dark' | 'outline' = defaults?.tooltipDefaults?.cardStyle || defaults?.cardStyle || 'solid';
-    let seededFocusBackdrop: FocusBackdropType = defaults?.tooltipDefaults?.focusBackdrop || defaults?.focusBackdrop || 'none';
-    let seededTargetHighlight: TargetHighlightType = defaults?.tooltipDefaults?.targetHighlight || defaults?.targetHighlight || 'none';
-    let seededShowBeacon = defaults?.tooltipDefaults?.showBeacon !== undefined ? defaults.tooltipDefaults.showBeacon : (defaults?.showBeacon !== undefined ? defaults.showBeacon : true);
-    let seededBeaconConfig = defaults?.tooltipDefaults?.beaconConfig ? { ...defaults.tooltipDefaults.beaconConfig } : defaults?.beaconConfig ? { ...defaults.beaconConfig } : undefined;
-
-    if (defaultStepType === 'beacon') {
-      seededFocusBackdrop = defaults?.beaconDefaults?.focusBackdrop || defaults?.focusBackdrop || 'none';
-      seededTargetHighlight = defaults?.beaconDefaults?.targetHighlight || defaults?.targetHighlight || 'none';
-      seededShowBeacon = true;
-      seededBeaconConfig = {
-        alignment: defaults?.beaconDefaults?.alignment || defaults?.beaconConfig?.alignment || 'center',
-        style: defaults?.beaconDefaults?.style || defaults?.beaconConfig?.style || 'pulse',
-        icon: defaults?.beaconDefaults?.icon !== undefined ? defaults.beaconDefaults.icon : defaults?.beaconConfig?.icon,
-        color: defaults?.beaconDefaults?.color || themeColor
-      };
-    }
-
-    const newStep: StepDocument = {
-      id: newStepId,
-      stepNumber: steps.length + 1,
-      title: `Step ${steps.length + 1}`,
-      description: 'Add a helpful explanation for this step.',
-      targetSelector: selector,
-      targetCoordinates: coords,
-      placement: seededPlacement,
-      triggerType: 'click',
-      stepType: defaultStepType === 'modal' ? 'tooltip' : defaultStepType,
-      showBeacon: seededShowBeacon,
-      beaconConfig: seededBeaconConfig,
-      cardStyle: seededCardStyle,
-      themeColor,
-      focusBackdrop: seededFocusBackdrop,
-      targetHighlight: seededTargetHighlight,
-      buttonText: 'Next Step',
-      buttonLayout: 'right',
-      showBackButton: true,
-      snapshotUrl,
-      createdAt: Date.now()
-    };
-
-    const updatedSteps = [...steps, newStep];
-    setSteps(updatedSteps);
-    setActiveStepIndex(updatedSteps.length - 1);
-    setCanvasMode('target');
-    setIsDirty(true);
-
+    const afterIndex = activeStepIndex;
+    setStepMutationStatus('Creating step from this screen…');
     const shortName = selector.split(' > ').pop() || selector;
-    setTargetFeedback(`✨ Created Step ${updatedSteps.length} anchored to: ${shortName}!`);
-    setTimeout(() => setTargetFeedback(null), 3500);
 
-    await saveStep(demoId, newStep);
-    await updateDemo(demoId, {
-      stepOrder: updatedSteps.map((s) => s.id)
-    });
-    setTargetFeedback('Saved new step');
-    setTimeout(() => setTargetFeedback(null), 2000);
+    try {
+      const newStepId = `step_${Date.now()}_${steps.length + 1}`;
+      const starterSnapshot = currentSnapshot || createDefaultBlankSnapshot(newStepId);
+      const snapshotUrl = await saveDOMSnapshot(demoId, newStepId, starterSnapshot);
+
+      const defaults = demo?.defaultStepSettings;
+      const defaultStepType = defaults?.stepType || 'tooltip';
+      const themeColor = defaults?.themeColor || demo?.theme?.primaryColor || '#0c3c60';
+      let seededPlacement: HotspotPlacement = defaults?.tooltipDefaults?.placement || defaults?.placement || 'bottom';
+      let seededCardStyle: 'solid' | 'glass' | 'dark' | 'outline' = defaults?.tooltipDefaults?.cardStyle || defaults?.cardStyle || 'solid';
+      let seededFocusBackdrop: FocusBackdropType = defaults?.tooltipDefaults?.focusBackdrop || defaults?.focusBackdrop || 'none';
+      let seededTargetHighlight: TargetHighlightType = defaults?.tooltipDefaults?.targetHighlight || defaults?.targetHighlight || 'none';
+      let seededShowBeacon = defaults?.tooltipDefaults?.showBeacon !== undefined ? defaults.tooltipDefaults.showBeacon : (defaults?.showBeacon !== undefined ? defaults.showBeacon : true);
+      let seededBeaconConfig = defaults?.tooltipDefaults?.beaconConfig ? { ...defaults.tooltipDefaults.beaconConfig } : defaults?.beaconConfig ? { ...defaults.beaconConfig } : undefined;
+
+      if (defaultStepType === 'beacon') {
+        seededFocusBackdrop = defaults?.beaconDefaults?.focusBackdrop || defaults?.focusBackdrop || 'none';
+        seededTargetHighlight = defaults?.beaconDefaults?.targetHighlight || defaults?.targetHighlight || 'none';
+        seededShowBeacon = true;
+        seededBeaconConfig = {
+          alignment: defaults?.beaconDefaults?.alignment || defaults?.beaconConfig?.alignment || 'center',
+          style: defaults?.beaconDefaults?.style || defaults?.beaconConfig?.style || 'pulse',
+          icon: defaults?.beaconDefaults?.icon !== undefined ? defaults.beaconDefaults.icon : defaults?.beaconConfig?.icon,
+          color: defaults?.beaconDefaults?.color || themeColor
+        };
+      }
+
+      const newStep: StepDocument = {
+        id: newStepId,
+        stepNumber: afterIndex + 2,
+        title: `Step ${afterIndex + 2}`,
+        description: 'Add a helpful explanation for this step.',
+        targetSelector: selector,
+        targetCoordinates: coords,
+        placement: seededPlacement,
+        triggerType: 'click',
+        stepType: defaultStepType === 'modal' ? 'tooltip' : defaultStepType,
+        showBeacon: seededShowBeacon,
+        beaconConfig: seededBeaconConfig,
+        cardStyle: seededCardStyle,
+        themeColor,
+        focusBackdrop: seededFocusBackdrop,
+        targetHighlight: seededTargetHighlight,
+        buttonText: 'Next Step',
+        buttonLayout: 'right',
+        showBackButton: true,
+        snapshotUrl,
+        createdAt: Date.now()
+      };
+
+      const { updatedSteps, insertPosition } = insertStepAfter(steps, newStep, afterIndex);
+      setSteps(updatedSteps);
+      setActiveStepIndex(insertPosition);
+      setCanvasMode('target');
+      setIsDirty(true);
+      setStepMutationStatus('Saving new step…');
+      setTargetFeedback(`Created Step ${insertPosition + 1} after Step ${afterIndex + 1} · ${shortName}`);
+      setTimeout(() => setTargetFeedback(null), 3500);
+
+      await saveStep(demoId, updatedSteps[insertPosition]);
+      await updateDemo(demoId, {
+        stepOrder: updatedSteps.map((s) => s.id)
+      });
+      setTargetFeedback(`Saved · Step ${insertPosition + 1} is ready`);
+      setTimeout(() => setTargetFeedback(null), 2000);
+    } catch (err: any) {
+      setStudioErrorToast(err?.message || 'Failed to create step');
+      setTimeout(() => setStudioErrorToast(null), 5000);
+    } finally {
+      setStepMutationStatus(null);
+    }
   };
 
   // Add DOM Modification (Blur, Hide, Text Rewrite) with immediate iframe update
@@ -1414,9 +1436,30 @@ export const StudioEditor: React.FC = () => {
   // Explicit Save Changes Handler (Zero-Lag Local -> Persisted Store)
   const handleSaveAll = async (overrideSteps?: StepDocument[] | React.MouseEvent) => {
     if (!demoId || !demo) return;
-    const stepsToSave = Array.isArray(overrideSteps) ? overrideSteps : steps;
+    // Always clone — never mutate React state arrays in place during snapshot flush
+    const stepsToSave = Array.isArray(overrideSteps) ? [...overrideSteps] : [...steps];
     setSaving(true);
     try {
+      // Persist active canvas snapshot so publish packs the screen the author is looking at
+      if (currentSnapshot && stepsToSave[activeStepIndex]) {
+        const active = stepsToSave[activeStepIndex];
+        try {
+          const snapshotUrl = await saveDOMSnapshot(demoId, active.id, currentSnapshot);
+          if (snapshotUrl && snapshotUrl !== active.snapshotUrl) {
+            stepsToSave[activeStepIndex] = { ...active, snapshotUrl };
+            setSteps((prev) => {
+              const next = [...prev];
+              if (next[activeStepIndex]) {
+                next[activeStepIndex] = { ...next[activeStepIndex], snapshotUrl };
+              }
+              return next;
+            });
+          }
+        } catch (snapErr) {
+          console.warn('[NAVIGATE] Active snapshot flush before save notice:', snapErr);
+        }
+      }
+
       // Condense Demo Metadata and ALL Steps into a single O(1) Batch Write
       await saveDemoAndStepsBatch(demoId, {
         title: demo.title,
@@ -1439,6 +1482,11 @@ export const StudioEditor: React.FC = () => {
       setTimeout(() => setSaveSuccess(false), 2500);
     } catch (err) {
       console.error('Failed to save changes:', err);
+      setStudioErrorToast(
+        err instanceof Error ? err.message : 'Failed to save changes. Fix the issue before publishing.'
+      );
+      setTimeout(() => setStudioErrorToast(null), 5000);
+      throw err;
     } finally {
       setSaving(false);
     }
@@ -1457,81 +1505,96 @@ export const StudioEditor: React.FC = () => {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [isDirty]);
 
-  // Add a new step
+  // Add a new step immediately after the currently selected step
   const handleAddStep = async () => {
-    if (!demoId) return;
+    if (!demoId || stepMutationStatus) return;
 
-    const newStepId = `step_${Date.now()}_${steps.length + 1}`;
-    const starterSnapshot = currentSnapshot || createDefaultBlankSnapshot(newStepId);
-    const snapshotUrl = await saveDOMSnapshot(demoId, newStepId, starterSnapshot);
+    const afterIndex = activeStepIndex;
+    setStepMutationStatus('Adding step…');
 
-    const defaults = demo?.defaultStepSettings;
-    const defaultStepType = defaults?.stepType || 'tooltip';
-    const themeColor = defaults?.themeColor || demo?.theme?.primaryColor || '#0c3c60';
+    try {
+      const newStepId = `step_${Date.now()}_${steps.length + 1}`;
+      const starterSnapshot = currentSnapshot || createDefaultBlankSnapshot(newStepId);
+      const snapshotUrl = await saveDOMSnapshot(demoId, newStepId, starterSnapshot);
 
-    let seededPlacement: HotspotPlacement = defaults?.tooltipDefaults?.placement || defaults?.placement || 'bottom';
-    let seededCardStyle: 'solid' | 'glass' | 'dark' | 'outline' = defaults?.tooltipDefaults?.cardStyle || defaults?.cardStyle || 'solid';
-    let seededFocusBackdrop: FocusBackdropType = defaults?.tooltipDefaults?.focusBackdrop || defaults?.focusBackdrop || 'none';
-    let seededTargetHighlight: TargetHighlightType = defaults?.tooltipDefaults?.targetHighlight || defaults?.targetHighlight || 'none';
-    let seededShowBeacon = defaults?.tooltipDefaults?.showBeacon !== undefined ? defaults.tooltipDefaults.showBeacon : (defaults?.showBeacon !== undefined ? defaults.showBeacon : true);
-    let seededBeaconConfig = defaults?.tooltipDefaults?.beaconConfig ? { ...defaults.tooltipDefaults.beaconConfig } : defaults?.beaconConfig ? { ...defaults.beaconConfig } : undefined;
+      const defaults = demo?.defaultStepSettings;
+      const defaultStepType = defaults?.stepType || 'tooltip';
+      const themeColor = defaults?.themeColor || demo?.theme?.primaryColor || '#0c3c60';
 
-    if (defaultStepType === 'modal') {
-      seededCardStyle = defaults?.modalDefaults?.cardStyle || defaults?.cardStyle || 'solid';
-      seededFocusBackdrop = defaults?.modalDefaults?.focusBackdrop || defaults?.focusBackdrop || 'dim';
-      seededTargetHighlight = 'none';
-      seededShowBeacon = false;
-      seededBeaconConfig = undefined;
-    } else if (defaultStepType === 'beacon') {
-      seededCardStyle = 'solid';
-      seededFocusBackdrop = defaults?.beaconDefaults?.focusBackdrop || defaults?.focusBackdrop || 'none';
-      seededTargetHighlight = defaults?.beaconDefaults?.targetHighlight || defaults?.targetHighlight || 'none';
-      seededShowBeacon = true;
-      seededBeaconConfig = {
-        alignment: defaults?.beaconDefaults?.alignment || defaults?.beaconConfig?.alignment || 'center',
-        style: defaults?.beaconDefaults?.style || defaults?.beaconConfig?.style || 'pulse',
-        icon: defaults?.beaconDefaults?.icon !== undefined ? defaults.beaconDefaults.icon : defaults?.beaconConfig?.icon,
-        color: defaults?.beaconDefaults?.color || themeColor
+      let seededPlacement: HotspotPlacement = defaults?.tooltipDefaults?.placement || defaults?.placement || 'bottom';
+      let seededCardStyle: 'solid' | 'glass' | 'dark' | 'outline' = defaults?.tooltipDefaults?.cardStyle || defaults?.cardStyle || 'solid';
+      let seededFocusBackdrop: FocusBackdropType = defaults?.tooltipDefaults?.focusBackdrop || defaults?.focusBackdrop || 'none';
+      let seededTargetHighlight: TargetHighlightType = defaults?.tooltipDefaults?.targetHighlight || defaults?.targetHighlight || 'none';
+      let seededShowBeacon = defaults?.tooltipDefaults?.showBeacon !== undefined ? defaults.tooltipDefaults.showBeacon : (defaults?.showBeacon !== undefined ? defaults.showBeacon : true);
+      let seededBeaconConfig = defaults?.tooltipDefaults?.beaconConfig ? { ...defaults.tooltipDefaults.beaconConfig } : defaults?.beaconConfig ? { ...defaults.beaconConfig } : undefined;
+
+      if (defaultStepType === 'modal') {
+        seededCardStyle = defaults?.modalDefaults?.cardStyle || defaults?.cardStyle || 'solid';
+        seededFocusBackdrop = defaults?.modalDefaults?.focusBackdrop || defaults?.focusBackdrop || 'dim';
+        seededTargetHighlight = 'none';
+        seededShowBeacon = false;
+        seededBeaconConfig = undefined;
+      } else if (defaultStepType === 'beacon') {
+        seededCardStyle = 'solid';
+        seededFocusBackdrop = defaults?.beaconDefaults?.focusBackdrop || defaults?.focusBackdrop || 'none';
+        seededTargetHighlight = defaults?.beaconDefaults?.targetHighlight || defaults?.targetHighlight || 'none';
+        seededShowBeacon = true;
+        seededBeaconConfig = {
+          alignment: defaults?.beaconDefaults?.alignment || defaults?.beaconConfig?.alignment || 'center',
+          style: defaults?.beaconDefaults?.style || defaults?.beaconConfig?.style || 'pulse',
+          icon: defaults?.beaconDefaults?.icon !== undefined ? defaults.beaconDefaults.icon : defaults?.beaconConfig?.icon,
+          color: defaults?.beaconDefaults?.color || themeColor
+        };
+      }
+
+      const newStep: StepDocument = {
+        id: newStepId,
+        stepNumber: afterIndex + 2,
+        title: `Step ${afterIndex + 2}`,
+        description: 'Add a helpful explanation for this step.',
+        targetSelector: '',
+        targetCoordinates: undefined,
+        placement: seededPlacement,
+        triggerType: 'click',
+        stepType: defaultStepType,
+        showBeacon: seededShowBeacon,
+        beaconConfig: seededBeaconConfig,
+        cardStyle: seededCardStyle,
+        themeColor,
+        focusBackdrop: seededFocusBackdrop,
+        targetHighlight: seededTargetHighlight,
+        buttonText: 'Next Step',
+        buttonLayout: 'right',
+        showBackButton: true,
+        snapshotUrl,
+        createdAt: Date.now()
       };
+
+      const { updatedSteps, insertPosition } = insertStepAfter(steps, newStep, afterIndex);
+      setSteps(updatedSteps);
+      setActiveStepIndex(insertPosition);
+      setCanvasMode(defaultStepType === 'modal' ? 'browse' : 'target');
+      setIsDirty(true);
+      setStepMutationStatus('Saving new step…');
+      setTargetFeedback(
+        defaultStepType === 'modal'
+          ? `Modal step added as Step ${insertPosition + 1}. Customize the announcement below.`
+          : `Step ${insertPosition + 1} added after Step ${afterIndex + 1}. Click the canvas to anchor it.`
+      );
+      setTimeout(() => setTargetFeedback(null), 4000);
+
+      await saveStep(demoId, updatedSteps[insertPosition]);
+      await updateDemo(demoId, {
+        stepOrder: updatedSteps.map((s) => s.id)
+      });
+      setTargetFeedback(`Saved · Step ${insertPosition + 1} is ready`);
+      setTimeout(() => setTargetFeedback(null), 2000);
+    } catch (err: any) {
+      setStudioErrorToast(err?.message || 'Failed to add step');
+      setTimeout(() => setStudioErrorToast(null), 5000);
+    } finally {
+      setStepMutationStatus(null);
     }
-
-    const newStep: StepDocument = {
-      id: newStepId,
-      stepNumber: steps.length + 1,
-      title: `Step ${steps.length + 1}`,
-      description: 'Add a helpful explanation for this step.',
-      targetSelector: '',
-      targetCoordinates: undefined,
-      placement: seededPlacement,
-      triggerType: 'click',
-      stepType: defaultStepType,
-      showBeacon: seededShowBeacon,
-      beaconConfig: seededBeaconConfig,
-      cardStyle: seededCardStyle,
-      themeColor,
-      focusBackdrop: seededFocusBackdrop,
-      targetHighlight: seededTargetHighlight,
-      buttonText: 'Next Step',
-      buttonLayout: 'right',
-      showBackButton: true,
-      snapshotUrl,
-      createdAt: Date.now()
-    };
-
-    const updatedSteps = [...steps, newStep];
-    setSteps(updatedSteps);
-    setActiveStepIndex(updatedSteps.length - 1);
-    setCanvasMode(defaultStepType === 'modal' ? 'browse' : 'target');
-    setIsDirty(true);
-    setTargetFeedback(defaultStepType === 'modal' ? '✨ Modal step added! Customize your announcement text below.' : '✨ Step added! Click any button, link, or section in the canvas to anchor it.');
-    setTimeout(() => setTargetFeedback(null), 4000);
-
-    await saveStep(demoId, newStep);
-    await updateDemo(demoId, {
-      stepOrder: updatedSteps.map((s) => s.id)
-    });
-    setTargetFeedback('Saved. Step added.');
-    setTimeout(() => setTargetFeedback(null), 2000);
   };
 
   // Update global default step settings on the demo
@@ -1651,45 +1714,56 @@ export const StudioEditor: React.FC = () => {
 
   // Duplicate a step
   const handleDuplicateStep = async (indexToDup?: number) => {
-    if (!demoId) return;
+    if (!demoId || stepMutationStatus) return;
     const targetIdx = indexToDup !== undefined ? indexToDup : activeStepIndex;
     const stepToDup = steps[targetIdx];
     if (!stepToDup) return;
 
-    const newStepId = `step_${Date.now()}_dup`;
-    const insertPosition = targetIdx + 1;
-    const duplicatedStep: StepDocument = {
-      ...stepToDup,
-      id: newStepId,
-      stepNumber: insertPosition + 1, // will be resequenced below
-      title: `${stepToDup.title} (Copy)`,
-      createdAt: Date.now()
-    };
+    setStepMutationStatus(`Duplicating Step ${targetIdx + 1}…`);
 
-    // Clone snapshot into a new independent key so the copy doesn't share with the original
     try {
-      const originalSnap = await getDOMSnapshot(stepToDup.snapshotUrl, demoId, stepToDup.id);
-      if (originalSnap) {
-        const clonedSnap = { ...originalSnap, id: `snap_${Date.now()}_${Math.random().toString(36).substring(2, 7)}` };
-        const newSnapshotUrl = await saveDOMSnapshot(demoId, newStepId, clonedSnap);
-        duplicatedStep.snapshotUrl = newSnapshotUrl;
+      const newStepId = `step_${Date.now()}_dup`;
+      const duplicatedStep: StepDocument = {
+        ...stepToDup,
+        id: newStepId,
+        stepNumber: targetIdx + 2,
+        title: `${stepToDup.title} (Copy)`,
+        createdAt: Date.now()
+      };
+
+      // Clone snapshot into a new independent key so the copy doesn't share with the original
+      try {
+        setStepMutationStatus('Cloning screen snapshot…');
+        const originalSnap = await getDOMSnapshot(stepToDup.snapshotUrl, demoId, stepToDup.id);
+        if (originalSnap) {
+          const clonedSnap = { ...originalSnap, id: `snap_${Date.now()}_${Math.random().toString(36).substring(2, 7)}` };
+          const newSnapshotUrl = await saveDOMSnapshot(demoId, newStepId, clonedSnap);
+          duplicatedStep.snapshotUrl = newSnapshotUrl;
+        }
+      } catch (e) {
+        console.warn('[NAVIGATE] Snapshot clone notice:', e);
       }
-    } catch (e) {
-      console.warn('[NAVIGATE] Snapshot clone notice:', e);
+
+      const { updatedSteps, insertPosition } = insertStepAfter(steps, duplicatedStep, targetIdx);
+      setSteps(updatedSteps);
+      setActiveStepIndex(insertPosition);
+      setIsDirty(true);
+      setStepMutationStatus('Saving duplicated step…');
+      setTargetFeedback(`Duplicated as Step ${insertPosition + 1}`);
+      setTimeout(() => setTargetFeedback(null), 2500);
+
+      await saveStep(demoId, updatedSteps[insertPosition]);
+      await updateDemo(demoId, {
+        stepOrder: updatedSteps.map((s) => s.id)
+      });
+      setTargetFeedback(`Saved · Step ${insertPosition + 1} copy is ready`);
+      setTimeout(() => setTargetFeedback(null), 2000);
+    } catch (err: any) {
+      setStudioErrorToast(err?.message || 'Failed to duplicate step');
+      setTimeout(() => setStudioErrorToast(null), 5000);
+    } finally {
+      setStepMutationStatus(null);
     }
-
-    const inserted = [...steps];
-    inserted.splice(insertPosition, 0, duplicatedStep);
-    // Resequence so step numbers remain contiguous after insertion
-    const updatedSteps = inserted.map((s, idx) => ({ ...s, stepNumber: idx + 1 }));
-    setSteps(updatedSteps);
-    setActiveStepIndex(insertPosition);
-    setIsDirty(true);
-
-    await saveStep(demoId, updatedSteps[insertPosition]);
-    await updateDemo(demoId, {
-      stepOrder: updatedSteps.map((s) => s.id)
-    });
   };
 
   // Move step left/right (or up/down)
@@ -2074,11 +2148,13 @@ export const StudioEditor: React.FC = () => {
     handleUpdateActiveStep({ actions: updated });
   };
 
-  // Open Double-Confirmation Modal
+  // Open Double-Confirmation Modal (flush draft first so confirm shows current work)
   const handlePublishClick = async () => {
     if (!demoId) return;
-    if (isDirty) {
+    try {
       await handleSaveAll();
+    } catch {
+      return;
     }
     setIsConfirmPublishModalOpen(true);
   };
@@ -2088,10 +2164,14 @@ export const StudioEditor: React.FC = () => {
     if (!demoId) return;
     setIsConfirmPublishModalOpen(false);
     setPublishing(true);
-    setPublishProgress(10);
-    setPublishProgressText('Initializing compilation & verifying step configurations...');
+    setPublishProgress(5);
+    setPublishProgressText('Saving latest Studio draft before publish...');
 
     try {
+      // Re-save at confirm time so edits made while the modal was open are included
+      await handleSaveAll();
+      setPublishProgress(10);
+      setPublishProgressText('Initializing compilation & verifying step configurations...');
       await publishDemo(demoId, (percent, msg) => {
         setPublishProgress(percent);
         setPublishProgressText(msg);
@@ -2545,11 +2625,12 @@ export const StudioEditor: React.FC = () => {
             {/* Mode 2: Quick Click to Add Step Mode */}
             <button
               onClick={() => setCanvasMode('addStep')}
-              className={`px-3 py-1 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${canvasMode === 'addStep'
+              disabled={Boolean(stepMutationStatus)}
+              className={`px-3 py-1 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50 disabled:pointer-events-none ${canvasMode === 'addStep'
                   ? 'bg-blue-600 text-white shadow-xs ring-2 ring-blue-300'
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
-              title="Click anywhere on the screen to instantly create and place a new step"
+              title="Click an element to create a new step right after the current one"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Click-to-Add Step</span>
@@ -2638,10 +2719,15 @@ export const StudioEditor: React.FC = () => {
             </button>
           </div>
 
-          {/* Interactive Guideline Banner or Success Toast */}
+          {/* Interactive Guideline Banner, mutation status, or success toast */}
           {!isPreviewMode && (
             <div className="absolute top-16 left-4 z-20 pointer-events-none animate-fade-in flex items-center gap-2">
-              {targetFeedback ? (
+              {stepMutationStatus ? (
+                <div className="bg-[#0c3c60] text-white text-xs font-bold px-3.5 py-1.5 rounded-xl shadow-lg flex items-center gap-2 pointer-events-auto">
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <span>{stepMutationStatus}</span>
+                </div>
+              ) : targetFeedback ? (
                 <div className="bg-emerald-600 text-white text-xs font-bold px-3.5 py-1.5 rounded-xl shadow-lg flex items-center gap-2 pointer-events-auto">
                   <Check className="w-4 h-4" />
                   <span>{targetFeedback}</span>
@@ -2654,7 +2740,7 @@ export const StudioEditor: React.FC = () => {
               ) : canvasMode === 'addStep' ? (
                 <div className="bg-blue-600 text-white text-[11px] font-semibold px-3 py-1.5 rounded-xl shadow-md backdrop-blur-xs flex items-center gap-2 border border-blue-400 pointer-events-auto">
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Click-to-Add: Click any element below to create a brand new step anchored there!</span>
+                  <span>Click-to-Add: new step will appear right after Step #{activeStepIndex + 1}. Click any element to place it.</span>
                 </div>
               ) : (
                 <div className="bg-amber-600 text-white text-[11px] font-semibold px-3 py-1.5 rounded-xl shadow-md backdrop-blur-xs flex items-center gap-2 border border-amber-400 pointer-events-auto">
@@ -3245,14 +3331,20 @@ export const StudioEditor: React.FC = () => {
               <div className="flex items-center gap-1">
                 <button
                   onClick={() => handleDuplicateStep()}
-                  className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+                  disabled={Boolean(stepMutationStatus)}
+                  className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
                   title="Duplicate Step"
                 >
-                  <Copy className="w-3.5 h-3.5" />
+                  {stepMutationStatus?.toLowerCase().includes('duplicat') || stepMutationStatus?.toLowerCase().includes('cloning') ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
                 </button>
                 <button
                   onClick={() => handleDeleteStep(activeStep.id)}
-                  className="p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"
+                  disabled={Boolean(stepMutationStatus)}
+                  className="p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
                   title="Delete Step"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
@@ -4096,18 +4188,31 @@ export const StudioEditor: React.FC = () => {
       <div
         onDragOver={handleTimelineDragOver}
         onDrop={handleTimelineDrop}
-        className="h-24 bg-white border-t border-slate-200 px-4 py-2 flex items-center gap-3.5 z-20 shrink-0 select-none shadow-md"
+        className="h-24 bg-white border-t border-slate-200 px-4 py-2 flex items-center gap-3.5 z-20 shrink-0 select-none shadow-md relative"
       >
+        {stepMutationStatus && (
+          <div className="absolute inset-x-0 -top-8 flex justify-center pointer-events-none z-30">
+            <div className="bg-[#0c3c60] text-white text-[11px] font-bold px-3 py-1 rounded-t-lg shadow-md flex items-center gap-2">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <span>{stepMutationStatus}</span>
+            </div>
+          </div>
+        )}
         {/* Left: Add Step Action & Record More */}
         <div className="shrink-0 flex items-center gap-2">
           <div className="flex flex-col items-center gap-1">
             <button
               onClick={handleAddStep}
-              className="px-3.5 py-1.5 rounded-xl bg-[#0c3c60] hover:bg-[#092b45] text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-blue-900/15 transition-all cursor-pointer hover:scale-105"
-              title="Add a blank step to walkthrough"
+              disabled={Boolean(stepMutationStatus)}
+              className="px-3.5 py-1.5 rounded-xl bg-[#0c3c60] hover:bg-[#092b45] text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-blue-900/15 transition-all cursor-pointer hover:scale-105 disabled:opacity-50 disabled:pointer-events-none disabled:hover:scale-100"
+              title="Add a blank step right after the selected step"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Step</span>
+              {stepMutationStatus?.toLowerCase().includes('adding') || stepMutationStatus?.toLowerCase().includes('creating') ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Plus className="w-3.5 h-3.5" />
+              )}
+              <span>{stepMutationStatus ? 'Working…' : 'Add Step'}</span>
             </button>
             <span className="text-[10px] font-mono text-slate-500 font-bold">
               {steps.length} {steps.length === 1 ? 'Step' : 'Steps'}
@@ -4240,11 +4345,12 @@ export const StudioEditor: React.FC = () => {
                     )}
                     <button
                       type="button"
+                      disabled={Boolean(stepMutationStatus)}
                       onClick={(e) => {
                         e.stopPropagation();
                         handleDuplicateStep(idx);
                       }}
-                      className="p-1 hover:bg-slate-100 rounded text-slate-500 hover:text-blue-600 cursor-pointer"
+                      className="p-1 hover:bg-slate-100 rounded text-slate-500 hover:text-blue-600 cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
                       title="Duplicate Step"
                     >
                       <Copy className="w-3 h-3" />
@@ -4252,11 +4358,12 @@ export const StudioEditor: React.FC = () => {
                     {steps.length > 1 && (
                       <button
                         type="button"
+                        disabled={Boolean(stepMutationStatus)}
                         onClick={(e) => {
                           e.stopPropagation();
                           handleDeleteStep(step.id);
                         }}
-                        className="p-1 hover:bg-red-50 rounded text-slate-500 hover:text-red-600 cursor-pointer"
+                        className="p-1 hover:bg-red-50 rounded text-slate-500 hover:text-red-600 cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
                         title="Delete Step"
                       >
                         <Trash2 className="w-3 h-3" />
