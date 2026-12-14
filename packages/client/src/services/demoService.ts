@@ -1112,72 +1112,67 @@ export async function saveDOMSnapshot(demoId: string, stepId: string, snapshot: 
     await saveIdbSnapshot(snapshot.id, snapshot);
   }
 
-  // 2. Dual Concurrent Cloud Sync (Firestore subcollection + Firebase Storage backup)
+  // 2–4. Cloud + Edge sync in the background only. Studio / Test Player must not await
+  // Firestore, Storage, or R2 PUT (large DOMs often ERR_EMPTY_RESPONSE on the S3 API host).
+  // Draft preview always uses the local:// key + IndexedDB.
   if (isFirebaseConfigured()) {
     const rawJson = JSON.stringify(snapshot);
     const isLargePayload = rawJson.length > 900 * 1024; // > 900 KB (Firestore max is 1MB)
-
-    // Keys to register across cloud storage
     const cloudKeys = new Set<string>();
     if (cleanStepId) cloudKeys.add(cleanStepId);
     if (stepId && !stepId.includes('/') && !stepId.includes(':')) cloudKeys.add(stepId);
     if (snapshot.id && !snapshot.id.includes('/') && !snapshot.id.includes(':')) cloudKeys.add(snapshot.id);
 
-    // Save to Firebase Storage as durable master file in background
-    if (storage) {
-      for (const k of cloudKeys) {
-        uploadSnapshotToFirebaseStorage(demoId, k, snapshot).catch(() => {});
-      }
-    }
-
-    // Save to Firestore subcollection for zero-CORS fast sync
-    if (db) {
+    void (async () => {
       try {
-        for (const k of cloudKeys) {
-          if (!isLargePayload) {
-            await setDoc(
-              doc(db, 'demos', demoId, 'snapshots', k),
-              { snapshot, updatedAt: Date.now() },
-              { merge: true }
-            );
-          } else {
-            // Large payload: write metadata pointer so Incognito pulls from Storage
-            await setDoc(
-              doc(db, 'demos', demoId, 'snapshots', k),
-              { hasFullSnapshotInStorage: true, updatedAt: Date.now() },
-              { merge: true }
-            );
+        if (storage) {
+          for (const k of cloudKeys) {
+            uploadSnapshotToFirebaseStorage(demoId, k, snapshot).catch(() => {});
+          }
+        }
+        if (db) {
+          for (const k of cloudKeys) {
+            if (!isLargePayload) {
+              await setDoc(
+                doc(db, 'demos', demoId, 'snapshots', k),
+                { snapshot, updatedAt: Date.now() },
+                { merge: true }
+              );
+            } else {
+              await setDoc(
+                doc(db, 'demos', demoId, 'snapshots', k),
+                { hasFullSnapshotInStorage: true, updatedAt: Date.now() },
+                { merge: true }
+              );
+            }
           }
         }
       } catch (e) {
-        console.warn('Firestore snapshot sync notice:', e);
+        console.warn('Background cloud snapshot sync notice:', e);
       }
-    }
+
+      try {
+        const presigned = await callGetPresignedUploadUrl(demoId, cleanStepId || stepId);
+        if (!presigned?.uploadUrl) return;
+        const uploadRes = await fetch(presigned.uploadUrl, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': presigned.contentType || 'application/json',
+            'Cache-Control':
+              presigned.cacheControl || 'public, max-age=60, s-maxage=300, must-revalidate'
+          },
+          body: rawJson,
+          signal: AbortSignal.timeout(15000)
+        });
+        if (uploadRes.ok) {
+          await saveIdbSnapshot(presigned.publicUrl, snapshot).catch(() => {});
+        }
+      } catch (err) {
+        console.warn('Background Edge snapshot upload notice (draft remains local):', err);
+      }
+    })();
   }
 
-  // 4. Try secure Cloud Function presigned upload URL to R2
-  const presigned = await callGetPresignedUploadUrl(demoId, stepId);
-  if (presigned) {
-    try {
-      const uploadRes = await fetch(presigned.uploadUrl, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': presigned.contentType || 'application/json',
-          'Cache-Control':
-            presigned.cacheControl || 'public, max-age=60, s-maxage=300, must-revalidate'
-        },
-        body: JSON.stringify(snapshot)
-      });
-      if (uploadRes.ok) {
-        await saveIdbSnapshot(presigned.publicUrl, snapshot);
-        return presigned.publicUrl;
-      }
-    } catch (err) {
-      console.warn('Presigned upload failed, saved to IndexedDB:', err);
-    }
-  }
-
-  // Presigned upload is the only browser→R2 write path (ADR-002). Local/IDB URL is the offline fallback.
   return localUrl;
 }
 

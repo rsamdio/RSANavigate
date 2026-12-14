@@ -2002,8 +2002,8 @@ export const StudioEditor: React.FC = () => {
     }
   };
 
-  // Test Player: always flush the local draft first. Preview reads localStorage only, so
-  // Firestore-loaded / never-saved guides fail on first open until something is saved.
+  // Test Player: flush local draft only (IndexedDB + localStorage). Never wait on R2 PUTs —
+  // Edge uploads are background and often fail with ERR_EMPTY_RESPONSE on large DOMs.
   const handleTestPlayer = async () => {
     if (isOpeningTestPlayer || !demoId) return;
     if (steps.length === 0) {
@@ -2017,13 +2017,16 @@ export const StudioEditor: React.FC = () => {
       if (currentSnapshot && activeStep) {
         await saveDOMSnapshot(demoId, activeStep.id, currentSnapshot).catch(() => '');
       }
+      // Local mirror is what ?preview=true reads; don't block opening on cloud round-trips
       await handleSaveAll();
-      // Prefer demo id so draft lookup is reliable even before a custom slug is set
       window.open(`/view/${demoId}?preview=true`, '_blank');
     } catch (err) {
       console.error('Failed to open test player:', err);
+      setStudioErrorToast(
+        err instanceof Error ? err.message : 'Could not prepare Test Player. Try Save, then open again.'
+      );
+      setTimeout(() => setStudioErrorToast(null), 5000);
     } finally {
-      // Keep loading badge visible briefly to prevent jumpy layout if pop-up opens instantly
       setTimeout(() => {
         setIsOpeningTestPlayer(false);
       }, 500);

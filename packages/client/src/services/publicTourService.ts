@@ -78,37 +78,47 @@ function buildDraftManifestFromLocal(demoIdOrSlug: string): TourManifest | null 
       globalDomModifications: demo.globalDomModifications,
       defaultStepSettings: demo.defaultStepSettings,
       publishedAt: new Date().toISOString(),
-      steps: ordered.map((s: any, idx: number) => ({
-        stepId: s.id,
-        stepIndex: idx,
-        title: s.title,
-        description: s.description,
-        targetSelector: s.targetSelector,
-        targetCoordinates: s.targetCoordinates,
-        placement: s.placement,
-        triggerType: s.triggerType,
-        stepType: s.stepType,
-        showBeacon: s.showBeacon,
-        showSpotlight: s.showSpotlight,
-        focusBackdrop: s.focusBackdrop,
-        targetHighlight: s.targetHighlight,
-        beaconConfig: s.beaconConfig,
-        buttonText: s.buttonText,
-        buttonLayout: s.buttonLayout,
-        showBackButton: s.showBackButton,
-        backButtonText: s.backButtonText,
-        textAlign: s.textAlign,
-        titleSize: s.titleSize,
-        descriptionSize: s.descriptionSize,
-        actions: s.actions,
-        inputAction: s.inputAction,
-        domModifications: s.domModifications,
-        autoAdvanceSeconds: s.autoAdvanceSeconds,
-        audioUrl: s.audioUrl,
-        themeColor: s.themeColor,
-        cardStyle: s.cardStyle,
-        snapshotUrl: s.snapshotUrl
-      }))
+      steps: ordered.map((s: any, idx: number) => {
+        // Force draft-local snapshot keys so Test Player never blocks on Edge GET/403
+        // for screens that only exist in IndexedDB (R2 PUT may still be in flight / failed).
+        const localSnap = `local://snapshots/${demo.id}/${s.id}`;
+        const rawUrl = typeof s.snapshotUrl === 'string' ? s.snapshotUrl : '';
+        const snapshotUrl =
+          !rawUrl || rawUrl.startsWith('http') || rawUrl.includes('r2.cloudflarestorage.com')
+            ? localSnap
+            : rawUrl;
+        return {
+          stepId: s.id,
+          stepIndex: idx,
+          title: s.title,
+          description: s.description,
+          targetSelector: s.targetSelector,
+          targetCoordinates: s.targetCoordinates,
+          placement: s.placement,
+          triggerType: s.triggerType,
+          stepType: s.stepType,
+          showBeacon: s.showBeacon,
+          showSpotlight: s.showSpotlight,
+          focusBackdrop: s.focusBackdrop,
+          targetHighlight: s.targetHighlight,
+          beaconConfig: s.beaconConfig,
+          buttonText: s.buttonText,
+          buttonLayout: s.buttonLayout,
+          showBackButton: s.showBackButton,
+          backButtonText: s.backButtonText,
+          textAlign: s.textAlign,
+          titleSize: s.titleSize,
+          descriptionSize: s.descriptionSize,
+          actions: s.actions,
+          inputAction: s.inputAction,
+          domModifications: s.domModifications,
+          autoAdvanceSeconds: s.autoAdvanceSeconds,
+          audioUrl: s.audioUrl,
+          themeColor: s.themeColor,
+          cardStyle: s.cardStyle,
+          snapshotUrl
+        };
+      })
     };
   } catch {
     return null;
@@ -273,13 +283,19 @@ export async function getDOMSnapshot(
     }
   };
 
-  // Draft / Test Player path: never probe Edge first — unpublished guides 404 and used to block IDB
-  if (isLocalDraftUrl) {
-    const idbSnap = await getIdbSnapshotAny(candidateKeys);
-    if (idbSnap) return idbSnap;
+  // Always probe IndexedDB first when we have step/demo keys — Test Player drafts live here.
+  // (Previously an Edge 404 skipped IDB and left preview blank/hung after failed R2 PUTs.)
+  const idbSnapEarly = await getIdbSnapshotAny(candidateKeys);
+  if (idbSnapEarly) {
+    if (isLocalDraftUrl) return idbSnapEarly;
+    // For http URLs still prefer a warm IDB hit in preview/offline; network can refresh below.
   }
 
-  let primaryHttpNotFound = false;
+  // Draft / Test Player path: never probe Edge first — unpublished guides 404 and used to block IDB
+  if (isLocalDraftUrl) {
+    if (idbSnapEarly) return idbSnapEarly;
+    return null;
+  }
 
   // 1. Network-first from Edge CDN / R2 (published HTTP URLs only)
   if (effectiveUrl.startsWith('http')) {
@@ -293,16 +309,13 @@ export async function getDOMSnapshot(
         warmIdb(snap);
         return snap;
       }
-      if (res.status === 404) {
-        primaryHttpNotFound = true;
-      }
     } catch (e) {
       console.warn('Snapshot fetch notice:', e);
     }
   }
 
-  // 2. Speculative R2 key — only for published HTTP flows; a miss here must NOT block IDB drafts
-  if (demoId && stepId && !isLocalDraftUrl && !primaryHttpNotFound) {
+  // 2. Speculative R2 key — only for published HTTP flows; a miss must NOT block IDB drafts
+  if (demoId && stepId) {
     const r2Config = getR2Config();
     const cleanPublicUrl = (r2Config.publicUrl || APP_R2_CONFIG.publicUrl || 'https://nav.rsamdio.org').replace(/\/$/, '');
     const candidateR2Url = `${cleanPublicUrl}/demos/${demoId}/snapshots/${stepId}.json`;
@@ -319,11 +332,10 @@ export async function getDOMSnapshot(
     } catch {}
   }
 
-  // 3. IndexedDB fallback (offline / draft) — skip only when the primary published URL 404'd
-  if (!primaryHttpNotFound) {
-    const idbSnap = await getIdbSnapshotAny(candidateKeys);
-    if (idbSnap) return idbSnap;
-  }
+  // 3. IndexedDB fallback (offline / draft / Edge miss)
+  if (idbSnapEarly) return idbSnapEarly;
+  const idbSnap = await getIdbSnapshotAny(candidateKeys);
+  if (idbSnap) return idbSnap;
 
   return null;
 }
