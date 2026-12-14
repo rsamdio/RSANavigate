@@ -105,12 +105,20 @@ import { LabelInput } from '../common/LabelInput';
 import { uploadCoverImage } from '../../utils/imageUtils';
 import { getLocalUser } from '../../services/firebase';
 import {
+  calloutCardClassName,
+  calloutCardInlineStyle,
+  resolveStepChrome,
   stepCtaDividerClass,
   stepCtaRowClass,
   stepDescriptionSizeClass,
   stepTextAlignClass,
   stepTitleSizeClass
 } from '../../utils/stepChrome';
+import {
+  allowProdWritesFromLocalhost,
+  isLocalhostProdWriteRisk,
+  localhostProdRiskMessage
+} from '../../utils/envGuard';
 
 const STEP_TEXT_SIZES: { id: StepTextSize; label: string }[] = [
   { id: 'sm', label: 'S' },
@@ -497,17 +505,20 @@ export const StudioEditor: React.FC = () => {
         let d = await getDemo(demoId!);
         let sList = await getSteps(demoId!);
 
-        // If not found in primary store, check local storage directly
-        if (!d || sList.length === 0) {
+        // Only fall back to raw localStorage when cloud+service returned nothing.
+        // Never replace a non-empty cloud step list with a stale local 38-step cache.
+        if (!d) {
           const rawDemos = localStorage.getItem('serverless_tour_demos_db');
-          const rawSteps = localStorage.getItem('serverless_tour_steps_db');
           if (rawDemos) {
             const demosMap = JSON.parse(rawDemos);
             if (demosMap[demoId!]) d = demosMap[demoId!];
           }
+        }
+        if (sList.length === 0) {
+          const rawSteps = localStorage.getItem('serverless_tour_steps_db');
           if (rawSteps) {
             const stepsMap = JSON.parse(rawSteps);
-            if (stepsMap[demoId!]) sList = stepsMap[demoId!];
+            if (stepsMap[demoId!]?.length) sList = stepsMap[demoId!];
           }
         }
 
@@ -588,19 +599,19 @@ export const StudioEditor: React.FC = () => {
           setHistoryIndex(0);
           setActiveStepIndex(0);
 
-          // Auto-repair demo.stepOrder if out of sync with actual step documents
-          if (d && (!d.stepOrder || d.stepOrder.length !== sList.length)) {
-            d = {
-              ...d,
-              stepOrder: sList.map((s) => s.id),
-              updatedAt: Date.now()
-            };
-            setDemo(d);
-            updateDemo(demoId!, d).catch(() => { });
-          }
-
-          // Firestore loads do not write localStorage; Test Player preview needs a local mirror.
+          // Align stepOrder in memory only. Never expand order from a bloated local
+          // cache and push that to Firestore on load (that permanently resurrected deletes).
           if (d) {
+            const ids = sList.map((s) => s.id);
+            const order = d.stepOrder || [];
+            const pruned = order.filter((id) => ids.includes(id));
+            const missing = ids.filter((id) => !order.includes(id));
+            const nextOrder = pruned.length > 0 || missing.length > 0 ? [...pruned, ...missing] : ids;
+            if (nextOrder.join('\0') !== order.join('\0')) {
+              d = { ...d, stepOrder: nextOrder };
+            }
+            setDemo(d);
+            // Prune localhost/IDB mirrors to the reconciled list without bumping updatedAt.
             mirrorDraftToLocalCache(demoId!, d, sList);
           }
         }
@@ -783,21 +794,10 @@ export const StudioEditor: React.FC = () => {
         let snap = await getDOMSnapshot(activeStep!.snapshotUrl, demoId, activeStep?.id);
         if (!isActive || loadIdRef.current !== currentLoadId) return;
 
-        // Self-Healing Fallback: If snapshot is missing or corrupted, auto-recover!
+        // Self-heal with a blank canvas only — never borrow another step's HTML.
+        // Borrowing always walked steps[0] first and made new/missing steps look like step 1.
         if (!snap) {
-          // 1. Try to borrow snapshot from another step in this walkthrough
-          for (const otherStep of steps) {
-            if (otherStep.id !== activeStep!.id && otherStep.snapshotUrl) {
-              snap = await getDOMSnapshot(otherStep.snapshotUrl, demoId, otherStep.id);
-              if (snap) break;
-            }
-          }
-          // 2. If no other step has a snapshot, create a clean starter snapshot
-          if (!snap) {
-            snap = createDefaultBlankSnapshot(activeStep!.id);
-          }
-
-          // In-memory recovery: display fallback in canvas without destroying original snapshot reference
+          snap = createDefaultBlankSnapshot(activeStep!.id);
         }
 
         if (snap) {
@@ -1181,7 +1181,13 @@ export const StudioEditor: React.FC = () => {
 
     try {
       const newStepId = `step_${Date.now()}_${steps.length + 1}`;
-      const starterSnapshot = currentSnapshot || createDefaultBlankSnapshot(newStepId);
+      const starterSnapshot = currentSnapshot
+        ? {
+            ...currentSnapshot,
+            id: `snap_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            stepId: newStepId
+          }
+        : createDefaultBlankSnapshot(newStepId);
       const snapshotUrl = await saveDOMSnapshot(demoId, newStepId, starterSnapshot);
 
       const defaults = demo?.defaultStepSettings;
@@ -1514,7 +1520,15 @@ export const StudioEditor: React.FC = () => {
 
     try {
       const newStepId = `step_${Date.now()}_${steps.length + 1}`;
-      const starterSnapshot = currentSnapshot || createDefaultBlankSnapshot(newStepId);
+      // Clone active canvas when present (continue-from-this-screen); deep-copy + new id
+      // so the new step never aliases step 1's IndexedDB snapshot identity.
+      const starterSnapshot = currentSnapshot
+        ? {
+            ...currentSnapshot,
+            id: `snap_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            stepId: newStepId
+          }
+        : createDefaultBlankSnapshot(newStepId);
       const snapshotUrl = await saveDOMSnapshot(demoId, newStepId, starterSnapshot);
 
       const defaults = demo?.defaultStepSettings;
@@ -2224,76 +2238,38 @@ export const StudioEditor: React.FC = () => {
     right: 350
   };
 
-  const globalDefaults = demo?.defaultStepSettings;
-  const currentStepType = activeStep?.stepType || globalDefaults?.stepType || 'tooltip';
+  const chrome = resolveStepChrome(activeStep, {
+    defaults: demo?.defaultStepSettings,
+    theme: demo?.theme,
+    showStepProgress: demo?.showStepProgress,
+    isLastStep: steps.length > 0 && activeStepIndex >= steps.length - 1
+  });
 
-  const isModalMode = currentStepType === 'modal';
-  const isBeaconOnlyMode = currentStepType === 'beacon';
-  const showTooltip = !isBeaconOnlyMode && !isModalMode;
-
-  const td = globalDefaults?.tooltipDefaults;
-  const bd = globalDefaults?.beaconDefaults;
-  const md = globalDefaults?.modalDefaults;
-
-  const focusBackdrop: FocusBackdropType =
-    activeStep?.focusBackdrop ||
-    (currentStepType === 'modal'
-      ? md?.focusBackdrop
-      : currentStepType === 'beacon'
-      ? bd?.focusBackdrop
-      : td?.focusBackdrop) ||
-    globalDefaults?.focusBackdrop ||
-    (activeStep?.showSpotlight || activeStep?.stepType === 'spotlight' ? 'dim' : 'none');
-
-  const targetHighlight: TargetHighlightType =
-    activeStep?.targetHighlight ||
-    (currentStepType === 'beacon'
-      ? bd?.targetHighlight
-      : td?.targetHighlight) ||
-    globalDefaults?.targetHighlight ||
-    (focusBackdrop !== 'none' ? 'solid' : 'none');
-
-  const showBeacon =
-    currentStepType === 'beacon' ||
-    (currentStepType === 'tooltip' &&
-      (activeStep?.showBeacon !== undefined
-        ? activeStep.showBeacon
-        : td?.showBeacon !== undefined
-        ? td.showBeacon
-        : globalDefaults?.showBeacon !== undefined
-        ? globalDefaults.showBeacon
-        : true));
-
-  const beaconAlignment =
-    activeStep?.beaconConfig?.alignment ||
-    (currentStepType === 'beacon'
-      ? bd?.alignment
-      : td?.beaconConfig?.alignment) ||
-    globalDefaults?.beaconConfig?.alignment ||
-    'center';
-
-  const beaconStyle =
-    activeStep?.beaconConfig?.style ||
-    (currentStepType === 'beacon'
-      ? bd?.style
-      : td?.beaconConfig?.style) ||
-    globalDefaults?.beaconConfig?.style ||
-    'pulse';
-
-  const beaconIcon =
-    activeStep?.beaconConfig?.icon !== undefined
-      ? activeStep.beaconConfig.icon
-      : currentStepType === 'beacon'
-      ? bd?.icon
-      : td?.beaconConfig?.icon !== undefined
-      ? td.beaconConfig.icon
-      : globalDefaults?.beaconConfig?.icon;
-
-  const tooltipPlacement =
-    activeStep?.placement ||
-    td?.placement ||
-    globalDefaults?.placement ||
-    'bottom';
+  const {
+    isModalMode,
+    isBeaconOnlyMode,
+    showTooltip,
+    focusBackdrop,
+    targetHighlight,
+    showBeacon,
+    tooltipPlacement,
+    beaconAlignment,
+    beaconStyle,
+    beaconIcon,
+    themeColor,
+    cardStyle,
+    beaconColor,
+    buttonText,
+    buttonLayout,
+    showBackButton,
+    backButtonText,
+    textAlign,
+    titleSize,
+    descriptionSize,
+    hasBranchActions,
+    primaryCtasInProgressPill,
+    showInCardPrimaryCtas
+  } = chrome;
 
   const tooltipPosition = computeTooltipPosition(
     targetRectForTooltip,
@@ -2303,25 +2279,6 @@ export const StudioEditor: React.FC = () => {
     26,
     beaconAlignment
   );
-
-  // Active theme styling
-  const themeColor =
-    activeStep?.themeColor ||
-    globalDefaults?.themeColor ||
-    demo?.theme?.primaryColor ||
-    '#0c3c60';
-
-  const cardStyle =
-    activeStep?.cardStyle ||
-    (currentStepType === 'modal' ? md?.cardStyle : td?.cardStyle) ||
-    globalDefaults?.cardStyle ||
-    'solid'; // 'solid' | 'glass' | 'dark' | 'outline'
-
-  const beaconColor =
-    activeStep?.beaconConfig?.color ||
-    (currentStepType === 'beacon' ? bd?.color : td?.beaconConfig?.color) ||
-    globalDefaults?.beaconConfig?.color ||
-    themeColor;
 
   const renderBeaconIcon = (iconName?: string) => {
     switch (iconName) {
@@ -2456,6 +2413,21 @@ export const StudioEditor: React.FC = () => {
 
   return (
     <div className="h-screen max-h-screen bg-slate-100 text-slate-900 flex flex-col overflow-hidden font-['Plus_Jakarta_Sans',sans-serif]">
+      {isLocalhostProdWriteRisk() && (
+        <div
+          className={`px-4 py-2 text-[11px] font-semibold leading-snug shrink-0 z-40 ${
+            allowProdWritesFromLocalhost()
+              ? 'bg-amber-100 border-b border-amber-300 text-amber-950'
+              : 'bg-rose-50 border-b border-rose-200 text-rose-950'
+          }`}
+          role="status"
+        >
+          {localhostProdRiskMessage()}
+          {allowProdWritesFromLocalhost()
+            ? ' VITE_ALLOW_PROD_WRITES is on — Edge writes are unlocked.'
+            : null}
+        </div>
+      )}
       {/* Top Studio Header Bar */}
       <header className="h-14 bg-white border-b border-slate-200 px-5 flex items-center justify-between z-30 shrink-0 shadow-2xs">
         {/* Left: Navigation, Title & Guide Settings Trigger */}
@@ -2930,7 +2902,7 @@ export const StudioEditor: React.FC = () => {
                             boxShadow: `0 0 16px ${beaconColor}`
                           }}
                         >
-                          {renderBeaconIcon(activeStep?.beaconConfig?.icon)}
+                          {renderBeaconIcon(beaconIcon)}
                         </div>
                       </div>
                     </div>
@@ -3058,18 +3030,8 @@ export const StudioEditor: React.FC = () => {
                     }}
                   >
                     <div
-                      className={`relative rounded-2xl p-5 shadow-2xl text-slate-900 pointer-events-auto border transition-all ${cardStyle === 'glass'
-                          ? 'bg-white/90 backdrop-blur-md border-white/60 shadow-blue-900/10'
-                          : cardStyle === 'dark'
-                            ? 'bg-slate-900 text-white border-slate-800 shadow-2xl'
-                            : cardStyle === 'outline'
-                              ? 'bg-white border-2 text-slate-900 shadow-lg'
-                              : 'bg-white border-slate-200 shadow-xl'
-                        }`}
-                      style={{
-                        borderColor: cardStyle === 'outline' ? themeColor : undefined,
-                        borderTop: cardStyle === 'solid' ? `4px solid ${themeColor}` : undefined
-                      }}
+                      className={`${calloutCardClassName(cardStyle, '2xl')} p-5 pointer-events-auto`}
+                      style={calloutCardInlineStyle(cardStyle, themeColor, 4)}
                     >
                       {/* Off-screen Target Center Indicator */}
                       {liveTargetRect && liveTargetRect.isVisible === false && (
@@ -3088,20 +3050,20 @@ export const StudioEditor: React.FC = () => {
                         </div>
                       </div>
                       <h4
-                        className={`${stepTitleSizeClass(activeStep.titleSize, 'tooltip')} tracking-tight leading-snug ${cardStyle === 'dark' ? 'text-white' : 'text-slate-900'} ${stepTextAlignClass(activeStep.textAlign)}`}
+                        className={`${stepTitleSizeClass(titleSize, 'tooltip')} tracking-tight leading-snug ${cardStyle === 'dark' ? 'text-white' : 'text-slate-900'} ${stepTextAlignClass(textAlign)}`}
                       >
                         {activeStep.title}
                       </h4>
                       <div
-                        className={`mt-1.5 ${stepDescriptionSizeClass(activeStep.descriptionSize, 'tooltip')} ${cardStyle === 'dark' ? 'text-slate-300' : 'text-slate-600'} ${stepTextAlignClass(activeStep.textAlign)} ${STEP_DESC_MD_CLASS}`}
+                        className={`mt-1.5 ${stepDescriptionSizeClass(descriptionSize, 'tooltip')} ${cardStyle === 'dark' ? 'text-slate-300' : 'text-slate-600'} ${stepTextAlignClass(textAlign)} ${STEP_DESC_MD_CLASS}`}
                         style={{ ['--step-mark-bg' as string]: `${themeColor}33` }}
                         dangerouslySetInnerHTML={{ __html: renderStepMarkdown(activeStep.description || '') }}
                       />
 
-                      {/* Custom Action Button Preview in Studio */}
-                      {activeStep.actions && activeStep.actions.length > 0 ? (
-                        <div className={`mt-3 pt-2 border-t ${stepCtaDividerClass(cardStyle)} flex flex-wrap gap-1.5 ${stepCtaRowClass(activeStep.buttonLayout)}`}>
-                          {activeStep.actions.map((act) => (
+                      {/* Branching stays on card; primary Next/Back move to progress pill when enabled */}
+                      {hasBranchActions ? (
+                        <div className={`mt-3 pt-2 border-t ${stepCtaDividerClass(cardStyle)} flex flex-wrap gap-1.5 ${stepCtaRowClass(buttonLayout)}`}>
+                          {activeStep.actions!.map((act) => (
                             <span
                               key={act.id}
                               className={`px-2.5 py-1 rounded-lg text-[10px] font-bold ${act.style === 'secondary'
@@ -3118,27 +3080,27 @@ export const StudioEditor: React.FC = () => {
                             </span>
                           ))}
                         </div>
-                      ) : (
+                      ) : showInCardPrimaryCtas ? (
                         <div
-                          className={`mt-3 pt-2 border-t ${stepCtaDividerClass(cardStyle)} flex items-center gap-2 ${stepCtaRowClass(activeStep.buttonLayout)}`}
+                          className={`mt-3 pt-2 border-t ${stepCtaDividerClass(cardStyle)} flex items-center gap-2 ${stepCtaRowClass(buttonLayout)}`}
                         >
-                          {activeStep.showBackButton && (
+                          {showBackButton && (
                             <span
-                              className={`px-3 py-1.5 rounded-xl text-slate-500 hover:text-slate-800 text-[11px] font-bold border border-slate-200 bg-slate-50 cursor-pointer ${activeStep.buttonLayout === 'full' ? 'w-full text-center' : ''
+                              className={`px-3 py-1.5 rounded-xl text-slate-500 hover:text-slate-800 text-[11px] font-bold border border-slate-200 bg-slate-50 cursor-pointer ${buttonLayout === 'full' ? 'w-full text-center' : ''
                                 }`}
                             >
-                              {activeStep.backButtonText || 'Back'}
+                              {backButtonText}
                             </span>
                           )}
                           <span
-                            className={`px-4 py-2 rounded-xl text-white text-[11px] font-bold shadow-sm text-center cursor-pointer ${activeStep.buttonLayout === 'full' ? 'w-full' : ''
+                            className={`px-4 py-2 rounded-xl text-white text-[11px] font-bold shadow-sm text-center cursor-pointer ${buttonLayout === 'full' ? 'w-full' : ''
                               }`}
                             style={{ background: themeColor }}
                           >
-                            {activeStep.buttonText || 'Next Step'}
+                            {buttonText}
                           </span>
                         </div>
-                      )}
+                      ) : null}
                     </div>
                   </div>
                 )}
@@ -3174,43 +3136,34 @@ export const StudioEditor: React.FC = () => {
                 {isModalMode && activeStep && (
                   <div className="absolute inset-0 z-25 flex items-center justify-center p-6 pointer-events-none animate-fade-in">
                     <div
-                      className={`rounded-3xl p-8 max-w-lg w-full shadow-2xl text-center relative max-h-[85vh] flex flex-col pointer-events-auto border transition-all ${
-                        cardStyle === 'glass'
-                          ? 'bg-white/90 backdrop-blur-md border-white/60 shadow-blue-900/10 text-slate-900'
-                          : cardStyle === 'dark'
-                          ? 'bg-slate-900 text-white border-slate-800 shadow-2xl'
-                          : cardStyle === 'outline'
-                          ? 'bg-white border-2 text-slate-900 shadow-lg'
-                          : 'bg-white border-slate-200 shadow-2xl text-slate-900'
-                      }`}
-                      style={{
-                        borderColor: cardStyle === 'outline' ? themeColor : undefined,
-                        borderTop: cardStyle === 'solid' ? `5px solid ${themeColor}` : undefined
-                      }}
+                      className={`${calloutCardClassName(cardStyle, '3xl')} p-8 max-w-lg w-full relative max-h-[85vh] overflow-y-auto flex flex-col pointer-events-auto`}
+                      style={calloutCardInlineStyle(cardStyle, themeColor, 5)}
                     >
                       <h3
-                        className={`${stepTitleSizeClass(activeStep.titleSize, 'modal')} tracking-tight ${
+                        className={`${stepTitleSizeClass(titleSize, 'modal')} tracking-tight ${
                           cardStyle === 'dark' ? 'text-white' : 'text-slate-900'
-                        } ${stepTextAlignClass(activeStep.textAlign)}`}
+                        } ${stepTextAlignClass(textAlign)}`}
                       >
                         {activeStep.title}
                       </h3>
 
                       <div
-                        className={`mt-2.5 ${stepDescriptionSizeClass(activeStep.descriptionSize, 'modal')} ${
+                        className={`mt-2.5 ${stepDescriptionSizeClass(descriptionSize, 'modal')} ${
                           cardStyle === 'dark' ? 'text-slate-300' : 'text-slate-600'
-                        } ${stepTextAlignClass(activeStep.textAlign)} ${STEP_DESC_MD_CLASS}`}
+                        } ${stepTextAlignClass(textAlign)} ${STEP_DESC_MD_CLASS}`}
                         style={{ ['--step-mark-bg' as string]: `${themeColor}33` }}
                         dangerouslySetInnerHTML={{ __html: renderStepMarkdown(activeStep.description || '') }}
                       />
 
-                      {/* Custom Action Button Preview in Modal */}
-                      {activeStep.actions && activeStep.actions.length > 0 ? (
-                        <div className={`mt-6 flex flex-wrap gap-2 ${stepCtaRowClass(activeStep.buttonLayout || 'center')}`}>
-                          {activeStep.actions.map((act) => (
+                      {/* Modal: branching on card; primary CTAs live in progress pill when enabled */}
+                      {hasBranchActions ? (
+                        <div className={`mt-6 flex flex-wrap gap-2 ${stepCtaRowClass(buttonLayout)}`}>
+                          {activeStep.actions!.map((act) => (
                             <span
                               key={act.id}
                               className={`px-4 py-2 rounded-xl text-xs font-bold ${
+                                buttonLayout === 'full' ? 'w-full text-center' : ''
+                              } ${
                                 act.style === 'secondary'
                                   ? cardStyle === 'dark'
                                     ? 'bg-slate-800 text-slate-200 border border-slate-700'
@@ -3229,27 +3182,54 @@ export const StudioEditor: React.FC = () => {
                             </span>
                           ))}
                         </div>
-                      ) : (
-                        <div className={`mt-6 flex items-center gap-3 ${stepCtaRowClass(activeStep.buttonLayout || 'center')}`}>
-                          {activeStep.showBackButton && (
+                      ) : showInCardPrimaryCtas ? (
+                        <div className={`mt-6 flex flex-wrap items-center gap-3 ${stepCtaRowClass(buttonLayout)}`}>
+                          {showBackButton && (
                             <span
                               className={`px-4 py-2 rounded-xl text-xs font-bold border ${
+                                buttonLayout === 'full' ? 'w-full text-center' : ''
+                              } ${
                                 cardStyle === 'dark'
                                   ? 'bg-slate-800 text-slate-300 border-slate-700'
                                   : 'bg-slate-50 text-slate-600 border-slate-200'
                               }`}
                             >
-                              {activeStep.backButtonText || 'Previous'}
+                              {backButtonText === 'Back' ? 'Previous' : backButtonText}
                             </span>
                           )}
                           <span
-                            className="px-6 py-2.5 rounded-xl text-white text-xs font-bold shadow-md shadow-blue-900/20"
+                            className={`px-6 py-2.5 rounded-xl text-white text-xs font-bold shadow-md shadow-blue-900/20 ${
+                              buttonLayout === 'full' ? 'w-full text-center' : ''
+                            }`}
                             style={{ background: themeColor }}
                           >
-                            {activeStep.buttonText || 'Continue Walkthrough'}
+                            {buttonText}
                           </span>
                         </div>
+                      ) : null}
+                    </div>
+                  </div>
+                )}
+
+                {/* Canvas preview of progress pill CTAs (matches public player when enabled) */}
+                {primaryCtasInProgressPill && activeStep && (
+                  <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 pointer-events-none max-w-[calc(100%-1.5rem)]">
+                    <div className="bg-white/95 backdrop-blur-md border border-slate-200/90 rounded-full pl-3 pr-2 py-1.5 shadow-lg flex items-center gap-2">
+                      <div className="flex items-center gap-1.5 px-2 py-0.5 bg-slate-100 rounded-full text-[10px] font-bold text-slate-700 tabular-nums shrink-0">
+                        {activeStepIndex + 1}/{steps.length}
+                      </div>
+                      <span className="w-px h-4 bg-slate-200 shrink-0" />
+                      {showBackButton && activeStepIndex > 0 && (
+                        <span className="px-2.5 py-1 rounded-full text-[10px] font-bold text-slate-600 shrink-0">
+                          {backButtonText}
+                        </span>
                       )}
+                      <span
+                        className="px-3 py-1 rounded-full text-white text-[10px] font-bold shrink-0 max-w-[9rem] truncate"
+                        style={{ background: themeColor }}
+                      >
+                        {buttonText}
+                      </span>
                     </div>
                   </div>
                 )}
@@ -3734,6 +3714,12 @@ export const StudioEditor: React.FC = () => {
                       Button Customization
                     </label>
 
+                    {primaryCtasInProgressPill && (
+                      <p className="text-[10px] text-slate-500 leading-snug bg-white border border-slate-200 rounded-lg px-2.5 py-2">
+                        Primary Next/Back appear in the bottom progress bar on the public player. Labels below still edit that pill.
+                      </p>
+                    )}
+
                     <div>
                       <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
                         Primary Button Text
@@ -3997,6 +3983,11 @@ export const StudioEditor: React.FC = () => {
                       </div>
                     ) : (
                       <div className="space-y-2">
+                        {primaryCtasInProgressPill && (
+                          <p className="text-[10px] text-slate-500 leading-snug bg-white border border-slate-200 rounded-lg px-2.5 py-2">
+                            Primary Next/Back appear in the bottom progress bar on the public player.
+                          </p>
+                        )}
                         <div>
                           <label className="block font-bold text-slate-700 uppercase tracking-wider text-[10px] mb-1">
                             CTA Button Text
@@ -4976,12 +4967,12 @@ export const StudioEditor: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Global Navigation Pill */}
-                  <div className="flex items-center justify-between p-3 bg-slate-50 border border-slate-200 rounded-xl">
+                  {/* Global Navigation Pill — owns primary Next/Back when enabled */}
+                  <div className="flex items-center justify-between gap-3 p-3 bg-slate-50 border border-slate-200 rounded-xl">
                     <div>
-                      <label className="block text-xs font-bold text-slate-900 mb-0.5">Show Global Navigation Pill</label>
-                      <p className="text-[10px] text-slate-500">
-                        Displays the global progress bar and Prev/Next buttons at the bottom of the screen.
+                      <label className="block text-xs font-bold text-slate-900 mb-0.5">Show Progress Pill & Primary CTAs</label>
+                      <p className="text-[10px] text-slate-500 leading-snug">
+                        Bottom bar with step progress and primary Next/Back. When on, those buttons leave the tooltip/modal card (branching actions stay on the card). When off, Next/Back render on each callout.
                       </p>
                     </div>
                     <input
@@ -4991,25 +4982,12 @@ export const StudioEditor: React.FC = () => {
                         if (demo) setDemo({ ...demo, showStepProgress: e.target.checked });
                         setIsDirty(true);
                       }}
-                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 w-4 h-4 cursor-pointer accent-[#0c3c60]"
+                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 w-4 h-4 cursor-pointer accent-[#0c3c60] shrink-0"
                     />
                   </div>
 
                   {/* Viewer Controls */}
                   <div className="pt-2 border-t border-slate-100 space-y-2.5">
-                    <label className="flex items-center justify-between cursor-pointer">
-                      <span className="text-xs font-semibold text-slate-700">Show Progress Bar & Step Numbers</span>
-                      <input
-                        type="checkbox"
-                        checked={demo?.showStepProgress ?? true}
-                        onChange={(e) => {
-                          if (demo) setDemo({ ...demo, showStepProgress: e.target.checked });
-                          setIsDirty(true);
-                        }}
-                        className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 accent-[#0c3c60]"
-                      />
-                    </label>
-
                     <label className="flex items-center justify-between cursor-pointer gap-3">
                       <div>
                         <span className="text-xs font-semibold text-slate-700 block">Allow Viewers to Jump Steps</span>

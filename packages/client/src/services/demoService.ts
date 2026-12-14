@@ -37,13 +37,13 @@ import {
   getIdbSnapshot,
   saveIdbSnapshot,
   getIdbSnapshotAny,
-  findMatchingIdbSnapshot,
   getAllIdbSnapshotsForDemo,
   getIdbDraft,
   saveIdbDraft,
   deleteIdbDraft,
   deleteIdbSnapshotsForDemo
 } from './indexedDbService';
+import { assertEdgeWriteAllowed } from '../utils/envGuard';
 
 const LOCAL_STORAGE_DEMOS_KEY = 'serverless_tour_demos_db';
 const LOCAL_STORAGE_STEPS_KEY = 'serverless_tour_steps_db';
@@ -546,9 +546,11 @@ export async function updateDemo(demoId: string, updates: Partial<DemoDocument>)
 
   if (touchesCatalog && map[demoId]?.isPublished && isFirebaseConfigured()) {
     try {
+      // Localhost → prod must not rewrite the live catalog/listing as a side-effect of Save.
+      assertEdgeWriteAllowed('catalog');
       await callPublishTourManifest(demoId, { demoId } as TourManifest, {}, true);
     } catch (e) {
-      console.warn('Published catalog sync notice:', e);
+      console.warn('Published catalog sync skipped/failed:', e);
     }
   }
 }
@@ -557,6 +559,9 @@ export async function updateDemo(demoId: string, updates: Partial<DemoDocument>)
  * Delete a demo and all its steps
  */
 export async function deleteDemo(demoId: string): Promise<void> {
+  // Block before any tombstone — localhost must not wipe live R2/Firestore without opt-in.
+  assertEdgeWriteAllowed('delete');
+
   // Tombstone immediately so onSnapshot + mergeLocalDemos cannot re-upload a local
   // copy while deleteTourAssets is still in flight (classic localhost resurrection race).
   markDemoDeleted(demoId);
@@ -767,12 +772,31 @@ function orderStepsWithOrphans(steps: StepDocument[], stepOrder?: string[]): Ste
   return ordered.map((s, idx) => ({ ...s, stepNumber: idx + 1 }));
 }
 
+/**
+ * Upgrade step *content* only for IDs already present. Never insert new IDs —
+ * that resurrected cloud-deleted steps from stale localhost caches.
+ */
+function mergeStepContentOnly(
+  base: Map<string, StepDocument>,
+  extras: StepDocument[]
+): void {
+  for (const s of extras) {
+    if (!base.has(s.id)) continue;
+    const existing = base.get(s.id)!;
+    if ((s.updatedAt || 0) >= (existing.updatedAt || 0)) {
+      base.set(s.id, s);
+    }
+  }
+}
+
 export async function getSteps(demoId: string): Promise<StepDocument[]> {
   let firestoreSteps: StepDocument[] = [];
+  let firestoreReadOk = false;
   if (db && isFirebaseConfigured()) {
     try {
       const snapshot = await getDocs(collection(db, 'demos', demoId, 'steps'));
       firestoreSteps = snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as StepDocument));
+      firestoreReadOk = true;
     } catch (e) {
       console.warn('Firestore getSteps failed:', e);
     }
@@ -788,9 +812,11 @@ export async function getSteps(demoId: string): Promise<StepDocument[]> {
   } catch {}
 
   let idbSteps: StepDocument[] = [];
+  let idbDemoUpdatedAt = 0;
   try {
     const idbDraft = await getIdbDraft(demoId);
     if (idbDraft?.steps?.length) idbSteps = idbDraft.steps;
+    if (idbDraft?.demo?.updatedAt) idbDemoUpdatedAt = idbDraft.demo.updatedAt;
   } catch {}
 
   // Resolve which draft is freshest so a timed-out Firestore write cannot shadow local deletes/adds.
@@ -810,29 +836,44 @@ export async function getSteps(demoId: string): Promise<StepDocument[]> {
     } catch {}
   }
 
+  const localDraftUpdatedAt = Math.max(localDemoUpdatedAt, idbDemoUpdatedAt);
   let steps: StepDocument[] = [];
-  const localIsAuthoritative =
-    localSteps.length > 0 && localDemoUpdatedAt > 0 && localDemoUpdatedAt >= firestoreDemoUpdatedAt;
 
-  if (localIsAuthoritative) {
-    // Local mirror from saveDemoAndStepsBatch is a full list — trust it for adds AND deletes.
-    steps = localSteps;
-  } else if (firestoreSteps.length > 0) {
-    const merged = new Map<string, StepDocument>();
-    for (const s of firestoreSteps) merged.set(s.id, s);
-    for (const s of localSteps) {
-      const existing = merged.get(s.id);
-      if (!existing || (s.updatedAt || 0) >= (existing.updatedAt || 0)) {
-        merged.set(s.id, s);
+  if (firestoreReadOk) {
+    const firestoreById = new Map(firestoreSteps.map((s) => [s.id, s]));
+    const preferredLocal = localSteps.length > 0 ? localSteps : idbSteps;
+    const localIsAuthoritative =
+      localDraftUpdatedAt > 0 &&
+      localDraftUpdatedAt > firestoreDemoUpdatedAt &&
+      preferredLocal.length > 0;
+
+    if (localIsAuthoritative) {
+      // Newer local draft usually wins (localhost adds/deletes that timed out on Firestore).
+      // Exception: inflated mirror updatedAt + leftover step docs whose own updatedAt is still
+      // older than the cloud demo → those IDs were deleted on prod; drop them.
+      const cloudIds = new Set(firestoreById.keys());
+      const localOnly = preferredLocal.filter((s) => !cloudIds.has(s.id));
+      const localOnlyAreStaleCloudDeletes =
+        firestoreSteps.length > 0 &&
+        localOnly.length > 0 &&
+        localOnly.every((s) => (s.updatedAt || 0) < firestoreDemoUpdatedAt);
+
+      if (localOnlyAreStaleCloudDeletes) {
+        const merged = new Map(firestoreById);
+        mergeStepContentOnly(merged, localSteps);
+        mergeStepContentOnly(merged, idbSteps);
+        steps = Array.from(merged.values());
+      } else {
+        steps = preferredLocal;
       }
+    } else {
+      // Cloud membership wins — local/IDB may only refresh content for surviving IDs.
+      // Previously we unioned local-only IDs and resurrected deleted steps (e.g. 38 on localhost).
+      const merged = new Map(firestoreById);
+      mergeStepContentOnly(merged, localSteps);
+      mergeStepContentOnly(merged, idbSteps);
+      steps = Array.from(merged.values());
     }
-    for (const s of idbSteps) {
-      const existing = merged.get(s.id);
-      if (!existing || (s.updatedAt || 0) >= (existing.updatedAt || 0)) {
-        merged.set(s.id, s);
-      }
-    }
-    steps = Array.from(merged.values());
   } else if (localSteps.length > 0) {
     steps = localSteps;
   } else {
@@ -843,7 +884,18 @@ export async function getSteps(demoId: string): Promise<StepDocument[]> {
 
   try {
     const demo = await getDemo(demoId);
-    return orderStepsWithOrphans(steps, demo?.stepOrder);
+    // When cloud is fresher, prefer Firestore stepOrder so local orphan IDs cannot append.
+    let stepOrder = demo?.stepOrder;
+    if (firestoreReadOk && firestoreDemoUpdatedAt >= localDraftUpdatedAt && db) {
+      try {
+        const snap = await getDoc(doc(db, 'demos', demoId));
+        if (snap.exists()) {
+          const cloudOrder = (snap.data() as DemoDocument).stepOrder;
+          if (cloudOrder?.length) stepOrder = cloudOrder;
+        }
+      } catch {}
+    }
+    return orderStepsWithOrphans(steps, stepOrder);
   } catch {
     return orderStepsWithOrphans(steps);
   }
@@ -960,13 +1012,22 @@ export function mirrorDraftToLocalCache(
   const existingLocal = demoMap[demoId];
   const now = Date.now();
 
+  // Never invent a newer updatedAt on load-time mirrors — that made stale localhost
+  // drafts look "fresher" than Firestore and permanently won getSteps/getDemo.
+  const resolvedUpdatedAt =
+    typeof demoUpdates.updatedAt === 'number'
+      ? demoUpdates.updatedAt
+      : typeof existingLocal?.updatedAt === 'number'
+        ? existingLocal.updatedAt
+        : now;
+
   const defaults: DemoDocument = {
     id: demoId,
     title: 'Walkthrough',
     description: '',
     authorId: 'creator',
     createdAt: now,
-    updatedAt: now,
+    updatedAt: resolvedUpdatedAt,
     stepOrder: steps.map((s) => s.id),
     isPublished: false
   };
@@ -976,18 +1037,22 @@ export function mirrorDraftToLocalCache(
     ...demoUpdates,
     id: demoId,
     stepOrder: demoUpdates.stepOrder || steps.map((s) => s.id),
-    updatedAt: now
+    updatedAt: resolvedUpdatedAt
   };
   localStorage.setItem(LOCAL_STORAGE_DEMOS_KEY, JSON.stringify(demoMap));
 
   const stepsRaw = localStorage.getItem(LOCAL_STORAGE_STEPS_KEY);
   const stepsMap: Record<string, StepDocument[]> = stepsRaw ? JSON.parse(stepsRaw) : {};
+  // Replace the full step list (prune deleted IDs) — preserve each step's own updatedAt.
   stepsMap[demoId] = steps.map((step) =>
-    JSON.parse(JSON.stringify({ ...step, updatedAt: now }))
+    JSON.parse(JSON.stringify({ ...step, updatedAt: step.updatedAt || resolvedUpdatedAt }))
   );
   localStorage.setItem(LOCAL_STORAGE_STEPS_KEY, JSON.stringify(stepsMap));
 
   notifyLocalChange();
+
+  // Keep IDB draft membership in sync so getIdbDraft cannot reintroduce pruned steps.
+  void saveIdbDraft(demoId, demoMap[demoId], stepsMap[demoId]).catch(() => {});
 }
 
 /**
@@ -1285,19 +1350,24 @@ export async function getDOMSnapshot(snapshotUrl: string, demoId?: string, stepI
   const idbSnap = await getIdbSnapshotAny(idbKeys);
   if (idbSnap) return idbSnap;
 
-  // 1b. Fuzzy search IndexedDB snapshot store by demoId pattern if exact keys miss
-  if (targetDemoId) {
-    const fuzzySnap = await findMatchingIdbSnapshot([
-      targetDemoId,
-      ...(stepId ? [stepId] : []),
-      ...firestoreKeys
-    ]);
-    if (fuzzySnap) {
-      // Re-cache under all candidate keys for instant access next time
+  // 1b. Narrow fuzzy match — require stepId. Matching on demoId alone returned the first
+  // stored HTML for the guide (classic "new step shows step 1 screen" bug).
+  if (targetDemoId && stepId) {
+    const demoSnaps = await getAllIdbSnapshotsForDemo(targetDemoId);
+    const stepNeedle = stepId.replace(/\.json$/i, '');
+    const exactEntry = Object.entries(demoSnaps).find(([key]) => {
+      const k = key.replace(/\.json$/i, '');
+      return (
+        k === stepNeedle ||
+        k.endsWith(`/${stepNeedle}`) ||
+        k === `local://snapshots/${targetDemoId}/${stepNeedle}`
+      );
+    });
+    if (exactEntry) {
       for (const k of idbKeys) {
-        saveIdbSnapshot(k, fuzzySnap).catch(() => {});
+        saveIdbSnapshot(k, exactEntry[1]).catch(() => {});
       }
-      return fuzzySnap;
+      return exactEntry[1];
     }
   }
 
@@ -1485,6 +1555,8 @@ export async function publishDemo(
   demoId: string,
   onProgress?: (percent: number, message: string) => void
 ): Promise<{ manifestUrl: string; manifest: TourManifest }> {
+  assertEdgeWriteAllowed('publish');
+
   onProgress?.(10, 'Loading walkthrough configuration and steps...');
   const demo = await getDemo(demoId);
   if (!demo) throw new Error('Demo not found');
@@ -1991,6 +2063,8 @@ export async function loadPublicTourManifest(demoIdOrSlug: string, isPreview = f
  * Unpublish a Demo (Revert to Draft status)
  */
 export async function unpublishDemo(demoId: string): Promise<void> {
+  assertEdgeWriteAllowed('unpublish');
+
   const demo = await getDemo(demoId);
   const fnRes = await callUnpublishTourManifest(demoId);
   if (!fnRes?.success) {

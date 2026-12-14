@@ -42,6 +42,11 @@ import {
 import { AuthorUser } from '../../services/firebase';
 import { CustomSelect, SelectOption } from '../common/CustomSelect';
 import { LabelInput } from '../common/LabelInput';
+import {
+  allowProdWritesFromLocalhost,
+  isLocalhostProdWriteRisk,
+  localhostProdRiskMessage
+} from '../../utils/envGuard';
 
 interface DashboardProps {
   user: AuthorUser | null;
@@ -563,6 +568,21 @@ export const Dashboard: React.FC<DashboardProps> = ({ user, onOpenAuth }) => {
 
   return (
     <div className="min-h-[calc(100vh-4rem)] bg-slate-50/70 p-6 md:p-10 max-w-7xl mx-auto space-y-6 font-['Plus_Jakarta_Sans',sans-serif]">
+      {isLocalhostProdWriteRisk() && (
+        <div
+          className={`rounded-2xl px-4 py-3 text-xs font-semibold leading-snug border ${
+            allowProdWritesFromLocalhost()
+              ? 'bg-amber-50 border-amber-200 text-amber-950'
+              : 'bg-rose-50 border-rose-200 text-rose-950'
+          }`}
+          role="status"
+        >
+          {localhostProdRiskMessage()}
+          {allowProdWritesFromLocalhost()
+            ? ' VITE_ALLOW_PROD_WRITES is on — Edge writes are unlocked.'
+            : null}
+        </div>
+      )}
       {/* ========================================================================= */}
       {/* 1. Stat Summary Cards */}
       {/* ========================================================================= */}

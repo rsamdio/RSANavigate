@@ -22,15 +22,16 @@ import {
   Send,
   Crosshair,
   Volume2,
-  VolumeX
+  VolumeX,
+  Smartphone,
+  ZoomIn,
+  ZoomOut
 } from 'lucide-react';
 import {
   TourManifest,
   StepManifest,
   StepAction,
   DOMSnapshot,
-  FocusBackdropType,
-  TargetHighlightType,
   rehydrateIframeSnapshot,
   computeTooltipPosition,
   computeBeaconPosition,
@@ -43,6 +44,9 @@ import {
 import { loadPublicTourManifest, getDOMSnapshot, createDefaultBlankSnapshot } from '../../services/publicTourService';
 import { updatePageMetadata, resetToDefaultMetadata } from '../../utils/seo';
 import {
+  calloutCardClassName,
+  calloutCardInlineStyle,
+  resolveStepChrome,
   stepCtaDividerClass,
   stepCtaRowClass,
   stepDescriptionSizeClass,
@@ -98,9 +102,24 @@ export const PublicTourPlayer: React.FC = () => {
   // Audio state
   const [isAudioMuted, setIsAudioMuted] = useState<boolean>(false);
 
+  // Mobile containment: fit desktop captures into the viewport; optional user zoom
+  const [viewportTick, setViewportTick] = useState(0);
+  const [userZoom, setUserZoom] = useState(1);
+  const [rotateHintDismissed, setRotateHintDismissed] = useState(false);
+
   // Touch navigation refs
   const touchStartXRef = useRef<number | null>(null);
   const touchStartYRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const onResize = () => setViewportTick((n) => n + 1);
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
+  }, []);
 
   // 1. Fetch static manifest (ZERO-DATABASE EXECUTION)
   useEffect(() => {
@@ -642,7 +661,35 @@ export const PublicTourPlayer: React.FC = () => {
   };
 
   // Calculate live Tooltip position relative to full viewport
+  void viewportTick; // re-read window metrics when orientation/size changes
   const viewportSize = { width: window.innerWidth || 1280, height: window.innerHeight || 800 };
+  const isPortrait = viewportSize.height > viewportSize.width;
+  const isCompactViewport = viewportSize.width < 900;
+  const captureWidth = Math.max(currentSnapshot?.viewport?.width || 1280, 1024);
+  const captureHeight = Math.max(
+    currentSnapshot?.viewport?.height || 800,
+    Math.round(captureWidth * 0.5625)
+  );
+  const isStandardCapture = manifest?.displayMode !== 'responsive';
+  // Letterbox scale so the recorded desktop frame fits the device (containment, not reflow)
+  const fitScale = isStandardCapture
+    ? Math.min(viewportSize.width / captureWidth, viewportSize.height / captureHeight, 1)
+    : 1;
+  const stageScale = Math.min(Math.max(fitScale * userZoom, 0.35), 2.5);
+  const showRotateHint =
+    Boolean(manifest) &&
+    isStandardCapture &&
+    isCompactViewport &&
+    isPortrait &&
+    !rotateHintDismissed &&
+    !isCompleted;
+
+  // Re-pin tooltips after orientation / zoom / fit-scale changes
+  useEffect(() => {
+    const t = window.setTimeout(() => updateTargetCoordinates(), 50);
+    return () => window.clearTimeout(t);
+  }, [stageScale, viewportTick, updateTargetCoordinates]);
+
   const targetRectForTooltip = liveTargetRect || {
     top: 200,
     left: 200,
@@ -653,85 +700,38 @@ export const PublicTourPlayer: React.FC = () => {
     isVisible: true
   };
 
-  const globalDefaults = manifest?.defaultStepSettings;
-  const currentStepType =
-    activeStep?.stepType ||
-    (activeStep?.targetSelector || activeStep?.targetCoordinates
-      ? 'tooltip'
-      : globalDefaults?.stepType || 'tooltip');
+  const chrome = resolveStepChrome(activeStep, {
+    defaults: manifest?.defaultStepSettings,
+    theme: manifest?.theme,
+    showStepProgress: manifest?.showStepProgress,
+    isLastStep: Boolean(manifest && currentStepIndex >= manifest.totalSteps - 1)
+  });
 
-  const isModalMode = currentStepType === 'modal';
-  const isBeaconOnlyMode = currentStepType === 'beacon';
-  const showTooltip = !isBeaconOnlyMode && !isModalMode;
-
-  const td = globalDefaults?.tooltipDefaults;
-  const bd = globalDefaults?.beaconDefaults;
-  const md = globalDefaults?.modalDefaults;
-
-  const focusBackdrop: FocusBackdropType =
-    activeStep?.focusBackdrop ||
-    (currentStepType === 'modal'
-      ? md?.focusBackdrop
-      : currentStepType === 'beacon'
-      ? bd?.focusBackdrop
-      : td?.focusBackdrop) ||
-    globalDefaults?.focusBackdrop ||
-    (activeStep?.showSpotlight || activeStep?.stepType === 'spotlight' ? 'dim' : 'none');
-
-  const targetHighlight: TargetHighlightType =
-    activeStep?.targetHighlight ||
-    (currentStepType === 'beacon'
-      ? bd?.targetHighlight
-      : td?.targetHighlight) ||
-    globalDefaults?.targetHighlight ||
-    (focusBackdrop !== 'none' ? 'solid' : 'none');
-
-  const showBeacon =
-    currentStepType === 'beacon' ||
-    (currentStepType === 'tooltip' &&
-      (activeStep?.showBeacon ?? td?.showBeacon ?? globalDefaults?.showBeacon ?? true)) ||
-    (!activeStep?.stepType && (td?.showBeacon ?? globalDefaults?.showBeacon ?? true));
-
-  const tooltipPlacement =
-    activeStep?.placement ||
-    td?.placement ||
-    globalDefaults?.placement ||
-    'bottom';
-
-  const beaconAlignment =
-    activeStep?.beaconConfig?.alignment ||
-    (currentStepType === 'beacon'
-      ? bd?.alignment
-      : td?.beaconConfig?.alignment) ||
-    globalDefaults?.beaconConfig?.alignment ||
-    'center';
-
-  const beaconStyle =
-    activeStep?.beaconConfig?.style ||
-    (currentStepType === 'beacon'
-      ? bd?.style
-      : td?.beaconConfig?.style) ||
-    globalDefaults?.beaconConfig?.style ||
-    'pulse';
-
-  const themeColor =
-    activeStep?.themeColor ||
-    globalDefaults?.themeColor ||
-    manifest?.theme?.primaryColor ||
-    '#0c3c60';
-
-  const cardStyle =
-    activeStep?.cardStyle ||
-    (currentStepType === 'modal' ? md?.cardStyle : td?.cardStyle) ||
-    globalDefaults?.cardStyle ||
-    'solid';
-
-  const beaconColor =
-    activeStep?.beaconConfig?.color ||
-    (currentStepType === 'beacon' ? bd?.color : td?.beaconConfig?.color) ||
-    globalDefaults?.beaconConfig?.color ||
-    globalDefaults?.themeColor ||
-    themeColor;
+  const {
+    isModalMode,
+    isBeaconOnlyMode,
+    showTooltip,
+    focusBackdrop,
+    targetHighlight,
+    showBeacon,
+    tooltipPlacement,
+    beaconAlignment,
+    beaconStyle,
+    beaconIcon,
+    themeColor,
+    cardStyle,
+    beaconColor,
+    buttonText,
+    showBackButton,
+    backButtonText,
+    buttonLayout,
+    textAlign,
+    titleSize,
+    descriptionSize,
+    hasBranchActions,
+    primaryCtasInProgressPill,
+    showInCardPrimaryCtas
+  } = chrome;
 
   // Beacon icon rendering helper
   const renderBeaconIcon = (iconName?: string) => {
@@ -832,26 +832,74 @@ export const PublicTourPlayer: React.FC = () => {
         />
       </div>
 
-      {/* 1. Full-Bleed Native Website Canvas (100% Viewport, Zero Frames) */}
-      <div className="w-full h-full overflow-auto">
-        <iframe
-          ref={iframeRef}
-          title="Interactive Guide"
-          className={`h-full border-0 bg-white transition-opacity duration-300 ${
-            loading ? 'opacity-0' : 'opacity-100'
-          } ${manifest.displayMode === 'responsive' ? 'w-full' : ''}`}
-          style={
-            manifest.displayMode === 'responsive'
-              ? undefined
-              : {
-                  // Standard: lock to captured desktop width so CSS breakpoints stay as recorded
-                  width: Math.max(currentSnapshot?.viewport?.width || 1280, 1024),
-                  minWidth: '100%'
-                }
-          }
-          sandbox="allow-same-origin allow-popups allow-forms"
-        />
+      {/* 1. Contained capture stage — scale desktop recordings to fit; pinch/zoom to inspect */}
+      <div
+        className={`w-full h-full overflow-auto overscroll-contain ${
+          isStandardCapture ? 'bg-slate-800/90 flex items-start justify-center' : 'bg-white'
+        }`}
+        style={{ touchAction: 'pan-x pan-y pinch-zoom' }}
+      >
+        {isStandardCapture ? (
+          <div
+            className="relative shrink-0"
+            style={{
+              width: captureWidth * stageScale,
+              height: captureHeight * stageScale,
+              marginTop: Math.max(0, (viewportSize.height - captureHeight * stageScale) / 2)
+            }}
+          >
+            <iframe
+              ref={iframeRef}
+              title="Interactive Guide"
+              className={`border-0 bg-white transition-opacity duration-300 origin-top-left ${
+                loading ? 'opacity-0' : 'opacity-100'
+              }`}
+              style={{
+                width: captureWidth,
+                height: captureHeight,
+                transform: `scale(${stageScale})`,
+                transformOrigin: '0 0'
+              }}
+              sandbox="allow-same-origin allow-popups allow-forms"
+            />
+          </div>
+        ) : (
+          <iframe
+            ref={iframeRef}
+            title="Interactive Guide"
+            className={`h-full w-full border-0 bg-white transition-opacity duration-300 ${
+              loading ? 'opacity-0' : 'opacity-100'
+            }`}
+            sandbox="allow-same-origin allow-popups allow-forms"
+          />
+        )}
       </div>
+
+      {/* Portrait phone gate: ask to tilt for 16:9 captures (containment, not responsive reflow) */}
+      {showRotateHint && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-6 animate-fade-in">
+          <div className="bg-white rounded-3xl p-6 max-w-sm w-full text-center shadow-2xl border border-slate-200">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-[#0c3c60]/10 text-[#0c3c60] flex items-center justify-center mb-4">
+              <Smartphone className="w-7 h-7 animate-[pulse_1.6s_ease-in-out_infinite]" />
+            </div>
+            <h2 className="text-lg font-extrabold text-slate-900 tracking-tight">Tilt your phone</h2>
+            <p className="mt-2 text-sm text-slate-600 leading-relaxed">
+              This guide was recorded on a wide desktop screen. Rotate to landscape so the walkthrough
+              fits your display — then pinch or use zoom to look closer.
+            </p>
+            <div className="mt-6 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => setRotateHintDismissed(true)}
+                className="w-full px-4 py-3 rounded-xl bg-[#0c3c60] hover:bg-[#092b45] text-white text-sm font-bold shadow-md"
+              >
+                Continue in portrait
+              </button>
+              <p className="text-[11px] text-slate-400 font-medium">Best experience: landscape orientation</p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Step Error Overlay */}
       {stepError && (
@@ -982,7 +1030,7 @@ export const PublicTourPlayer: React.FC = () => {
                     boxShadow: `0 0 16px ${beaconColor}`
                   }}
                 >
-                  {renderBeaconIcon(activeStep?.beaconConfig?.icon)}
+                  {renderBeaconIcon(beaconIcon)}
                 </div>
               </div>
             </div>
@@ -1098,19 +1146,8 @@ export const PublicTourPlayer: React.FC = () => {
                 }}
               >
               <div
-                className={`relative rounded-2xl p-5 shadow-2xl transition-all border ${
-                  cardStyle === 'glass'
-                    ? 'bg-white/90 backdrop-blur-md border-white/60 shadow-blue-900/10'
-                    : cardStyle === 'dark'
-                    ? 'bg-slate-900 text-white border-slate-800 shadow-2xl'
-                    : cardStyle === 'outline'
-                    ? 'bg-white border-2 text-slate-900 shadow-lg'
-                    : 'bg-white border-slate-200 shadow-xl'
-                }`}
-                style={{
-                  borderColor: cardStyle === 'outline' ? themeColor : undefined,
-                  borderTop: cardStyle === 'solid' ? `4px solid ${themeColor}` : undefined
-                }}
+                className={calloutCardClassName(cardStyle, '2xl') + ' p-5'}
+                style={calloutCardInlineStyle(cardStyle, themeColor, 4)}
               >
                 {/* Off-screen Target Center Indicator */}
                 {liveTargetRect.isVisible === false && (
@@ -1137,24 +1174,24 @@ export const PublicTourPlayer: React.FC = () => {
                 </div>
 
                 <h3
-                  className={`${stepTitleSizeClass(activeStep.titleSize, 'tooltip')} tracking-tight leading-snug ${
+                  className={`${stepTitleSizeClass(titleSize, 'tooltip')} tracking-tight leading-snug ${
                     cardStyle === 'dark' ? 'text-white' : 'text-slate-900'
-                  } ${stepTextAlignClass(activeStep.textAlign)}`}
+                  } ${stepTextAlignClass(textAlign)}`}
                 >
                   {activeStep.title}
                 </h3>
                 <div
-                  className={`mt-2 ${stepDescriptionSizeClass(activeStep.descriptionSize, 'tooltip')} ${
+                  className={`mt-2 ${stepDescriptionSizeClass(descriptionSize, 'tooltip')} ${
                     cardStyle === 'dark' ? 'text-slate-300' : 'text-slate-600'
-                  } ${stepTextAlignClass(activeStep.textAlign)} ${STEP_DESC_MD_CLASS}`}
+                  } ${stepTextAlignClass(textAlign)} ${STEP_DESC_MD_CLASS}`}
                   style={{ ['--step-mark-bg' as string]: `${themeColor}33` }}
                   dangerouslySetInnerHTML={{ __html: renderStepMarkdown(activeStep.description || '') }}
                 />
 
-                {/* Custom Multi-Action Buttons / Branching */}
-                {activeStep.actions && activeStep.actions.length > 0 ? (
-                  <div className={`mt-4 pt-3 border-t ${stepCtaDividerClass(cardStyle)} flex flex-wrap gap-2 ${stepCtaRowClass(activeStep.buttonLayout)}`}>
-                    {activeStep.actions.map((act) => (
+                {/* Branching actions stay on the card; primary Next/Back move to progress pill when enabled */}
+                {hasBranchActions ? (
+                  <div className={`mt-4 pt-3 border-t ${stepCtaDividerClass(cardStyle)} flex flex-wrap gap-2 ${stepCtaRowClass(buttonLayout)}`}>
+                    {activeStep.actions!.map((act) => (
                       <button
                         key={act.id}
                         onClick={() => handleExecuteAction(act)}
@@ -1178,81 +1215,72 @@ export const PublicTourPlayer: React.FC = () => {
                       </button>
                     ))}
                   </div>
-                ) : (
+                ) : showInCardPrimaryCtas ? (
                   <div
-                    className={`mt-4 pt-3 border-t ${stepCtaDividerClass(cardStyle)} flex items-center gap-2 ${stepCtaRowClass(activeStep.buttonLayout)}`}
+                    className={`mt-4 pt-3 border-t ${stepCtaDividerClass(cardStyle)} flex items-center gap-2 ${stepCtaRowClass(buttonLayout)}`}
                   >
-                    {activeStep.showBackButton !== false && currentStepIndex > 0 && (
+                    {showBackButton && currentStepIndex > 0 && (
                       <button
                         onClick={handlePrevStep}
                         className={`px-3 py-1.5 rounded-xl text-slate-500 hover:text-slate-800 text-[11px] font-bold border border-slate-200 bg-slate-50 cursor-pointer transition-colors ${
-                          activeStep.buttonLayout === 'full' ? 'w-full text-center' : ''
+                          buttonLayout === 'full' ? 'w-full text-center' : ''
                         }`}
                       >
-                        {activeStep.backButtonText || 'Back'}
+                        {backButtonText}
                       </button>
                     )}
                     <button
                       onClick={handleNextStep}
                       className={`px-4 py-2 rounded-xl text-white text-[11px] font-bold shadow-sm text-center cursor-pointer hover:opacity-90 transition-opacity flex items-center justify-center gap-1.5 ${
-                        activeStep.buttonLayout === 'full' ? 'w-full' : ''
+                        buttonLayout === 'full' ? 'w-full' : ''
                       }`}
                       style={{ background: themeColor }}
                     >
-                      {activeStep.buttonText || (currentStepIndex === manifest.totalSteps - 1 ? 'Finish Guide' : 'Next Step')}
+                      {buttonText}
                       <ChevronRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                )}
+                ) : null}
               </div>
             </div>
             </>
           );
         })()}
 
-      {/* 5. Centered Announcement / Modal Mode */}
+      {/* 5. Centered Announcement / Modal Mode
+          Backdrop is below the progress pill (z-[60]) so primary Next/Back stay clickable when
+          showStepProgress moves CTAs off the card. Card keeps pointer-events; scrim does not steal them. */}
       {isModalMode && activeStep && !isCompleted && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-fade-in">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 sm:p-6 animate-fade-in pointer-events-none">
           <div
-            className={`rounded-3xl p-8 max-w-lg w-full shadow-2xl text-center relative max-h-[85vh] flex flex-col border transition-all ${
-              cardStyle === 'glass'
-                ? 'bg-white/90 backdrop-blur-md border-white/60 shadow-blue-900/10 text-slate-900'
-                : cardStyle === 'dark'
-                ? 'bg-slate-900 text-white border-slate-800 shadow-2xl'
-                : cardStyle === 'outline'
-                ? 'bg-white border-2 text-slate-900 shadow-lg'
-                : 'bg-white border-slate-200 shadow-2xl text-slate-900'
-            }`}
-            style={{
-              borderColor: cardStyle === 'outline' ? themeColor : undefined,
-              borderTop: cardStyle === 'solid' ? `5px solid ${themeColor}` : undefined
-            }}
+            className={`${calloutCardClassName(cardStyle, '3xl')} p-6 sm:p-8 max-w-lg w-full relative max-h-[85vh] overflow-y-auto flex flex-col pointer-events-auto`}
+            style={calloutCardInlineStyle(cardStyle, themeColor, 5)}
           >
-            {/* Step counter removed from modal mode */}
-
             <h2
-              className={`${stepTitleSizeClass(activeStep.titleSize, 'modal')} tracking-tight ${
+              className={`${stepTitleSizeClass(titleSize, 'modal')} tracking-tight ${
                 cardStyle === 'dark' ? 'text-white' : 'text-slate-900'
-              } ${stepTextAlignClass(activeStep.textAlign)}`}
+              } ${stepTextAlignClass(textAlign)}`}
             >
               {activeStep.title}
             </h2>
             <div
-              className={`mt-3 ${stepDescriptionSizeClass(activeStep.descriptionSize, 'modal')} ${
+              className={`mt-3 ${stepDescriptionSizeClass(descriptionSize, 'modal')} ${
                 cardStyle === 'dark' ? 'text-slate-300' : 'text-slate-600'
-              } ${stepTextAlignClass(activeStep.textAlign)} ${STEP_DESC_MD_CLASS}`}
+              } ${stepTextAlignClass(textAlign)} ${STEP_DESC_MD_CLASS}`}
               style={{ ['--step-mark-bg' as string]: `${themeColor}33` }}
               dangerouslySetInnerHTML={{ __html: renderStepMarkdown(activeStep.description || '') }}
             />
 
-            {/* Custom Multi-Action Buttons for Modal */}
-            {activeStep.actions && activeStep.actions.length > 0 ? (
-              <div className={`mt-8 flex flex-wrap items-center gap-3 ${stepCtaRowClass(activeStep.buttonLayout || 'center')}`}>
-                {activeStep.actions.map((act) => (
+            {/* Modal: branching stays on card; primary CTAs live in progress pill when enabled */}
+            {hasBranchActions ? (
+              <div className={`mt-8 flex flex-wrap items-center gap-3 ${stepCtaRowClass(buttonLayout || 'center')}`}>
+                {activeStep.actions!.map((act) => (
                   <button
                     key={act.id}
                     onClick={() => handleExecuteAction(act)}
-                    className={`px-5 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 hover:scale-105 ${
+                    className={`px-5 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 hover:scale-105 ${
+                      buttonLayout === 'full' ? 'w-full' : ''
+                    } ${
                       act.style === 'secondary'
                         ? cardStyle === 'dark'
                           ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
@@ -1272,34 +1300,34 @@ export const PublicTourPlayer: React.FC = () => {
                   </button>
                 ))}
               </div>
-            ) : (
-              <div className={`mt-8 flex items-center gap-3 ${stepCtaRowClass(activeStep.buttonLayout || 'center')}`}>
-                {activeStep.showBackButton !== false && currentStepIndex > 0 && (
+            ) : showInCardPrimaryCtas ? (
+              <div className={`mt-8 flex flex-wrap items-center gap-3 ${stepCtaRowClass(buttonLayout || 'center')}`}>
+                {showBackButton && currentStepIndex > 0 && (
                   <button
                     onClick={handlePrevStep}
                     className={`px-5 py-2.5 rounded-xl text-xs font-bold transition-colors cursor-pointer border ${
-                      activeStep.buttonLayout === 'full' ? 'w-full' : ''
+                      buttonLayout === 'full' ? 'w-full' : ''
                     } ${
                       cardStyle === 'dark'
                         ? 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
                         : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
                     }`}
                   >
-                    {activeStep.backButtonText || 'Previous'}
+                    {backButtonText === 'Back' ? 'Previous' : backButtonText}
                   </button>
                 )}
                 <button
                   onClick={handleNextStep}
                   className={`px-6 py-2.5 rounded-xl text-white text-xs font-bold shadow-lg shadow-blue-900/20 transition-all flex items-center justify-center gap-2 cursor-pointer hover:scale-105 ${
-                    activeStep.buttonLayout === 'full' ? 'w-full' : ''
+                    buttonLayout === 'full' ? 'w-full' : ''
                   }`}
                   style={{ background: themeColor }}
                 >
-                  <span>{activeStep.buttonText || (currentStepIndex === manifest.totalSteps - 1 ? 'Finish Guide' : 'Continue Walkthrough')}</span>
+                  <span>{buttonText}</span>
                   <ChevronRight className="w-4 h-4" />
                 </button>
               </div>
-            )}
+            ) : null}
           </div>
         </div>
       )}
@@ -1334,8 +1362,37 @@ export const PublicTourPlayer: React.FC = () => {
           </div>
         </div>
 
-        {/* Right: Share, Audio Mute, Fullscreen Controls */}
-        <div className="bg-white/95 backdrop-blur-md border border-slate-200/90 rounded-2xl p-1.5 shadow-lg shadow-slate-900/5 flex items-center gap-1.5 pointer-events-auto">
+        {/* Right: Zoom (standard captures), Share, Audio, Fullscreen */}
+        <div className="bg-white/95 backdrop-blur-md border border-slate-200/90 rounded-2xl p-1.5 shadow-lg shadow-slate-900/5 flex items-center gap-0.5 sm:gap-1.5 pointer-events-auto">
+          {isStandardCapture && (
+            <>
+              <button
+                type="button"
+                onClick={() => setUserZoom((z) => Math.max(0.5, Math.round((z - 0.15) * 100) / 100))}
+                className="p-2 rounded-xl hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
+                title="Zoom out"
+              >
+                <ZoomOut className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setUserZoom(1)}
+                className="hidden sm:inline-flex px-1.5 min-w-[2.5rem] justify-center text-[10px] font-bold font-mono text-slate-500 hover:text-slate-800 cursor-pointer"
+                title="Reset zoom to fit"
+              >
+                {Math.round(stageScale * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() => setUserZoom((z) => Math.min(2.5 / Math.max(fitScale, 0.01), Math.round((z + 0.15) * 100) / 100))}
+                className="p-2 rounded-xl hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
+                title="Zoom in"
+              >
+                <ZoomIn className="w-4 h-4" />
+              </button>
+              <span className="w-px h-5 bg-slate-200 mx-0.5" />
+            </>
+          )}
           <button
             onClick={() => {
               navigator.clipboard.writeText(window.location.href);
@@ -1372,51 +1429,70 @@ export const PublicTourPlayer: React.FC = () => {
         </div>
       </div>
 
-      {/* 7. Sleek Floating Bottom Control Pill (Only if showStepProgress !== false) */}
-      {manifest.showStepProgress !== false && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 pointer-events-auto">
-        <div className="bg-white/95 backdrop-blur-md border border-slate-200/90 rounded-full px-5 py-2.5 shadow-2xl shadow-slate-900/15 flex items-center gap-4">
-          {/* Progress Indicator — adapts to compact counter when steps > 12 to prevent overflow */}
-          {manifest.steps.length <= 12 ? (
-            <div className="flex items-center gap-1.5">
-              {manifest.steps.map((_, idx) => (
-                <button
-                  key={idx}
-                  onClick={() => manifest.allowStepJumping !== false && setCurrentStepIndex(idx)}
-                  className={`h-2 rounded-full transition-all ${
-                    manifest.allowStepJumping !== false ? 'cursor-pointer' : 'cursor-default'
-                  } ${
-                    idx === currentStepIndex
-                      ? 'w-6 bg-[#0c3c60]'
-                      : idx < currentStepIndex
-                      ? 'w-2 bg-emerald-500'
-                      : 'w-2 bg-slate-200 hover:bg-slate-300'
-                  }`}
-                  title={
-                    manifest.allowStepJumping !== false
-                      ? `Jump to Step ${idx + 1}`
-                      : `Step ${idx + 1} (jumping disabled; use Next, Back, or action buttons)`
-                  }
-                  disabled={manifest.allowStepJumping === false}
-                  aria-label={
-                    manifest.allowStepJumping !== false
-                      ? `Jump to Step ${idx + 1}`
-                      : `Step ${idx + 1}`
-                  }
-                />
-              ))}
-            </div>
-          ) : (
-            <div className="flex items-center gap-1.5 px-3 py-0.5 bg-slate-100 rounded-full text-[11px] font-bold text-slate-700">
-              <span>Step {currentStepIndex + 1} of {manifest.totalSteps}</span>
-            </div>
-          )}
+      {/* 7. Bottom progress pill — owns primary Next/Back when enabled (beacon/modal/tooltip).
+          z-[60] must sit above modal scrim (z-50) or modal steps look CTA-dead. */}
+      {primaryCtasInProgressPill && !isCompleted && (
+        <div className="fixed bottom-4 sm:bottom-6 left-1/2 -translate-x-1/2 z-[60] pointer-events-auto max-w-[calc(100vw-1.5rem)]">
+          <div className="bg-white/95 backdrop-blur-md border border-slate-200/90 rounded-full pl-3 pr-2 py-2 shadow-2xl shadow-slate-900/15 flex items-center gap-2 sm:gap-3">
+            {manifest.steps.length <= 12 ? (
+              <div className="hidden xs:flex sm:flex items-center gap-1.5 shrink-0">
+                {manifest.steps.map((_, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => manifest.allowStepJumping !== false && setCurrentStepIndex(idx)}
+                    className={`h-2 rounded-full transition-all ${
+                      manifest.allowStepJumping !== false ? 'cursor-pointer' : 'cursor-default'
+                    } ${
+                      idx === currentStepIndex
+                        ? 'w-5 sm:w-6 bg-[#0c3c60]'
+                        : idx < currentStepIndex
+                        ? 'w-2 bg-emerald-500'
+                        : 'w-2 bg-slate-200 hover:bg-slate-300'
+                    }`}
+                    title={
+                      manifest.allowStepJumping !== false
+                        ? `Jump to Step ${idx + 1}`
+                        : `Step ${idx + 1}`
+                    }
+                    disabled={manifest.allowStepJumping === false}
+                    aria-label={`Step ${idx + 1}`}
+                  />
+                ))}
+              </div>
+            ) : null}
 
-          <span className="text-[11px] font-mono font-bold text-slate-500">
-            {Math.round(((currentStepIndex + 1) / manifest.totalSteps) * 100)}%
-          </span>
+            <div className="flex items-center gap-1.5 px-2 py-0.5 bg-slate-100 rounded-full text-[10px] sm:text-[11px] font-bold text-slate-700 shrink-0 tabular-nums">
+              <span>
+                {currentStepIndex + 1}/{manifest.totalSteps}
+              </span>
+              <span className="text-slate-400 font-mono hidden sm:inline">
+                {Math.round(((currentStepIndex + 1) / manifest.totalSteps) * 100)}%
+              </span>
+            </div>
+
+            <span className="w-px h-5 bg-slate-200 shrink-0" />
+
+            {showBackButton && currentStepIndex > 0 && (
+              <button
+                type="button"
+                onClick={handlePrevStep}
+                className="px-2.5 sm:px-3 py-1.5 rounded-full text-[11px] font-bold text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-transparent hover:border-slate-200 transition-colors cursor-pointer shrink-0"
+              >
+                {backButtonText}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleNextStep}
+              className="px-3 sm:px-4 py-1.5 rounded-full text-white text-[11px] font-bold shadow-sm hover:opacity-90 transition-opacity cursor-pointer flex items-center gap-1 shrink-0 max-w-[10rem] sm:max-w-none"
+              style={{ background: themeColor }}
+            >
+              <span className="truncate">{buttonText}</span>
+              <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+            </button>
+          </div>
         </div>
-      </div>
       )}
 
       {/* 8. Completion Celebration Modal */}

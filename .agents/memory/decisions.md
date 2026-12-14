@@ -154,5 +154,27 @@ This document stores key architectural decisions made during development to pres
   5. Studio `executePublish` re-saves (including active canvas snapshot) at confirm time; progress text reflects load vs upload phases.
 * **Consequence**: Parallel publish stays fast without sacrificing draft freshness, step sequence, or Edge snapshot integrity.
 
+---
+
+## ADR-013: Localhost Must Not Mutate Live Edge Without Explicit Opt-In
+* **Status**: Accepted & Active
+* **Context**: `npm run dev` on localhost uses bundled production Firebase (`rsanavigate`) and R2 (`nav.rsamdio.org`). Studio Save writes production Firestore drafts; Publish / Unpublish / Delete / catalog-only sync rewrite the live CDN that `/view/:id` and the public directory consume. Running a local server while signed into the same Google account therefore can silently overwrite live walkthroughs — distinct from Netlify SPA deploys.
+* **Decision**:
+  1. `assertEdgeWriteAllowed` in `envGuard.ts` blocks `publishDemo`, `unpublishDemo`, `deleteDemo`, and published catalog sync when hostname is localhost/127.0.0.1 and the backend is production, unless `VITE_ALLOW_PROD_WRITES=true`.
+  2. Studio + Dashboard show a persistent risk banner on that configuration.
+  3. Firestore draft saves remain allowed for local iteration; authors should publish from `https://navigate.rsamdio.org` (or opt in deliberately).
+* **Consequence**: Accidental localhost sessions cannot clobber live Edge manifests/catalog; intentional prod writes from local require an explicit env flag.
+
+---
+
+## ADR-014: Cloud Step Membership Beats Stale Localhost Caches
+* **Status**: Accepted & Active
+* **Context**: After deleting steps on production Studio, localhost still showed ~38 steps. Root chain: (1) `getSteps` union-merged localStorage/IDB step IDs missing from Firestore (resurrection); (2) `mirrorDraftToLocalCache` always set `updatedAt: Date.now()`, making the bloated local draft look fresher forever; (3) Studio load “auto-repaired” `stepOrder` to match the bloated list and `updateDemo`’d Firestore; (4) missing snapshots fuzzy-matched on `demoId` or borrowed `steps[0]` HTML so new steps showed the first screen.
+* **Decision**:
+  1. When Firestore `getDocs` succeeds, local/IDB may only upgrade **content** for IDs that still exist in Firestore — never insert local-only IDs. Local full-list authority remains for genuinely newer local drafts, except local-only IDs whose own `updatedAt` is older than the cloud demo (stale deletes).
+  2. `mirrorDraftToLocalCache` preserves the demo’s `updatedAt` (no artificial bump) and replaces the full local/IDB step list (prune).
+  3. Studio load never `updateDemo`s stepOrder expansion; it prunes mirrors in memory only.
+  4. Snapshot resolve requires stepId for IDB fallback; canvas self-heal uses a blank starter, never another step’s DOM.
+* **Consequence**: Localhost reflects cloud deletes; new steps no longer inherit step‑1 HTML via fuzzy/borrow paths.
 
 

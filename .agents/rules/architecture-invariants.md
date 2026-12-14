@@ -21,3 +21,13 @@ When modifying or extending any part of the codebase, adhere strictly to these a
 
 ## 5. Index Synchronization Invariant
 * Whenever a new file, service, component, or package is created, renamed, or deleted, [`.agents/INDEX.md`](file:///Users/zeospec/Dev/Code/RSANavigate/.agents/INDEX.md) MUST be updated in the same turn to ensure the codebase map remains 100% accurate. See [`.agents/rules/index-maintenance.md`](file:///Users/zeospec/Dev/Code/RSANavigate/.agents/rules/index-maintenance.md).
+
+## 6. Localhost Must Not Overwrite Live Edge
+* Local Vite Studio shares production Firebase + R2 by default (`APP_FIREBASE_CONFIG` / `APP_R2_CONFIG`).
+* **Never** publish, unpublish, delete Edge assets, or catalog-sync from localhost against production without `VITE_ALLOW_PROD_WRITES=true` (enforced by `assertEdgeWriteAllowed` / ADR-013).
+* Prefer authoring drafts locally and publishing from the live Studio URL.
+
+## 7. Cloud Step Membership Over Stale Local Caches
+* When Firestore step `getDocs` succeeds, do not union localStorage/IDB-only step IDs back into the draft (ADR-014).
+* Load-time mirrors must not bump `updatedAt` or `updateDemo` an expanded `stepOrder` from a bloated cache.
+* Snapshot recovery must not fuzzy-match on demoId alone or borrow another step’s HTML.
