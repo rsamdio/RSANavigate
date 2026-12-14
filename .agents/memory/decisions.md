@@ -130,9 +130,16 @@ This document stores key architectural decisions made during development to pres
   5. **Snapshot Resolution & IndexNow Hardening**: Fixed DOM serializer relative URL resolution. Hardened Cloud Functions `publishTourManifest` and `unpublishTourManifest` to submit both vanity slugs and canonical URLs to IndexNow.
 * **Consequence**: Sub-300ms First Contentful Paint, 0% idle CPU burn, complete top-tier SEO/GEO/AEO/AIO discoverability, and zero Firebase bundle tax on public users.
 
+---
 
-
-
+## ADR-011: Durable Delete Tombstones & No Auto-Resync on Dashboard Merge
+* **Status**: Accepted & Active
+* **Context**: Deleted Studio guides reappeared on localhost after re-login. Root cause was a race: `deleteTourAssets` removed the Firestore doc, then `onSnapshot` → `mergeLocalDemos` still saw the guide in `localStorage` and auto-`setDoc`’d it back before local wipe/tombstone. Tombstones lived only in `sessionStorage`, so they vanished on a new login session and could not hide already-resurrected cloud docs.
+* **Decision**:
+  1. Apply durable tombstones in `localStorage` (`navigate_deleted_demos_tombstones`) at the *start* of `deleteDemo`, clear them only if Edge/Firestore wipe fails.
+  2. Remove auto-`setDoc` from `mergeLocalDemos`; local-only drafts may still appear in the dashboard but never silently re-upload.
+  3. Keep filtering subscribed Firestore results through `isDemoDeleted`.
+* **Consequence**: Deletes stay deleted across tabs and re-login; dashboard merge cannot resurrect cloud documents from leftover local caches.
 
 
 

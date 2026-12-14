@@ -98,6 +98,8 @@ function buildDraftManifestFromLocal(demoIdOrSlug: string): TourManifest | null 
         showBackButton: s.showBackButton,
         backButtonText: s.backButtonText,
         textAlign: s.textAlign,
+        titleSize: s.titleSize,
+        descriptionSize: s.descriptionSize,
         actions: s.actions,
         inputAction: s.inputAction,
         domModifications: s.domModifications,

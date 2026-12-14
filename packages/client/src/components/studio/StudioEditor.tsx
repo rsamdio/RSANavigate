@@ -79,6 +79,8 @@ import {
   findElementInSnapshot,
   applyDOMModifications,
   simulateTypingInElement,
+  renderStepMarkdown,
+  StepTextSize,
   STUDIO_BRIDGE_MESSAGES
 } from '@serverless-tour/common';
 import {
@@ -101,6 +103,22 @@ import { CustomSelect } from '../common/CustomSelect';
 import { LabelInput } from '../common/LabelInput';
 import { uploadCoverImage } from '../../utils/imageUtils';
 import { getLocalUser } from '../../services/firebase';
+import {
+  stepCtaDividerClass,
+  stepCtaRowClass,
+  stepDescriptionSizeClass,
+  stepTextAlignClass,
+  stepTitleSizeClass
+} from '../../utils/stepChrome';
+
+const STEP_TEXT_SIZES: { id: StepTextSize; label: string }[] = [
+  { id: 'sm', label: 'S' },
+  { id: 'md', label: 'M' },
+  { id: 'lg', label: 'L' }
+];
+
+const STEP_DESC_MD_CLASS =
+  '[&_p]:mb-1.5 [&_p:last-child]:mb-0 [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-4 [&_ol]:pl-4 [&_ul]:text-left [&_ol]:text-left [&_li]:my-0.5 [&_mark]:px-0.5 [&_mark]:rounded-sm [&_mark]:bg-[var(--step-mark-bg)]';
 
 interface LiveTargetRect {
   top: number;
@@ -265,6 +283,7 @@ export const StudioEditor: React.FC = () => {
 
   // Refs for zero-stale-closure iframe event handlers
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const descriptionTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasModeRef = useRef<'target' | 'addStep' | 'domEdit' | 'browse'>(canvasMode);
   const activeStepRef = useRef<StepDocument | null>(activeStep);
@@ -1341,6 +1360,55 @@ export const StudioEditor: React.FC = () => {
     setSteps(newSteps);
     setIsDirty(true);
     setSaveSuccess(false);
+  };
+
+  /** Wrap textarea selection with Markdown markers, or insert a list template. */
+  const applyDescriptionMarkdown = (
+    kind: 'bold' | 'italic' | 'highlight' | 'ul' | 'ol'
+  ) => {
+    if (!activeStep) return;
+    const el = descriptionTextareaRef.current;
+    const value = activeStep.description || '';
+    const start = el?.selectionStart ?? value.length;
+    const end = el?.selectionEnd ?? value.length;
+    const selected = value.slice(start, end);
+
+    let next = value;
+    let caret = end;
+
+    if (kind === 'ul' || kind === 'ol') {
+      const block =
+        selected.trim().length > 0
+          ? selected
+              .split('\n')
+              .map((line, idx) =>
+                kind === 'ul'
+                  ? `- ${line.replace(/^[-*]\s+/, '')}`
+                  : `${idx + 1}. ${line.replace(/^\d+\.\s+/, '')}`
+              )
+              .join('\n')
+          : kind === 'ul'
+            ? '- Item'
+            : '1. Item';
+      next = value.slice(0, start) + block + value.slice(end);
+      caret = start + block.length;
+    } else {
+      const wrap =
+        kind === 'bold' ? ['**', '**'] : kind === 'italic' ? ['*', '*'] : ['==', '=='];
+      const inner =
+        selected || (kind === 'highlight' ? 'highlight' : kind === 'bold' ? 'bold' : 'italic');
+      const inserted = `${wrap[0]}${inner}${wrap[1]}`;
+      next = value.slice(0, start) + inserted + value.slice(end);
+      caret = start + inserted.length;
+    }
+
+    handleUpdateActiveStep({ description: next });
+    requestAnimationFrame(() => {
+      const ta = descriptionTextareaRef.current;
+      if (!ta) return;
+      ta.focus();
+      ta.setSelectionRange(caret, caret);
+    });
   };
 
   // Explicit Save Changes Handler (Zero-Lag Local -> Persisted Store)
@@ -2931,30 +2999,19 @@ export const StudioEditor: React.FC = () => {
                         </div>
                       </div>
                       <h4
-                        className={`font-bold text-base ${cardStyle === 'dark' ? 'text-white' : 'text-slate-900'} ${activeStep.textAlign === 'center'
-                            ? 'text-center'
-                            : activeStep.textAlign === 'right'
-                              ? 'text-right'
-                              : 'text-left'
-                          }`}
+                        className={`${stepTitleSizeClass(activeStep.titleSize, 'tooltip')} tracking-tight leading-snug ${cardStyle === 'dark' ? 'text-white' : 'text-slate-900'} ${stepTextAlignClass(activeStep.textAlign)}`}
                       >
                         {activeStep.title}
                       </h4>
-                      <p
-                        className={`text-xs mt-1.5 leading-relaxed ${cardStyle === 'dark' ? 'text-slate-300' : 'text-slate-600'
-                          } ${activeStep.textAlign === 'center'
-                            ? 'text-center'
-                            : activeStep.textAlign === 'right'
-                              ? 'text-right'
-                              : 'text-left'
-                          }`}
-                      >
-                        {activeStep.description}
-                      </p>
+                      <div
+                        className={`mt-1.5 ${stepDescriptionSizeClass(activeStep.descriptionSize, 'tooltip')} ${cardStyle === 'dark' ? 'text-slate-300' : 'text-slate-600'} ${stepTextAlignClass(activeStep.textAlign)} ${STEP_DESC_MD_CLASS}`}
+                        style={{ ['--step-mark-bg' as string]: `${themeColor}33` }}
+                        dangerouslySetInnerHTML={{ __html: renderStepMarkdown(activeStep.description || '') }}
+                      />
 
                       {/* Custom Action Button Preview in Studio */}
                       {activeStep.actions && activeStep.actions.length > 0 ? (
-                        <div className="mt-3 pt-2 border-t border-slate-100 flex flex-wrap gap-1.5 justify-end">
+                        <div className={`mt-3 pt-2 border-t ${stepCtaDividerClass(cardStyle)} flex flex-wrap gap-1.5 ${stepCtaRowClass(activeStep.buttonLayout)}`}>
                           {activeStep.actions.map((act) => (
                             <span
                               key={act.id}
@@ -2965,7 +3022,7 @@ export const StudioEditor: React.FC = () => {
                                     : 'text-white shadow-xs'
                                 }`}
                               style={{
-                                background: act.style === 'primary' ? themeColor : undefined
+                                background: act.style === 'primary' || !act.style ? themeColor : undefined
                               }}
                             >
                               {act.label}
@@ -2974,14 +3031,7 @@ export const StudioEditor: React.FC = () => {
                         </div>
                       ) : (
                         <div
-                          className={`mt-3 pt-2 border-t border-slate-100 flex items-center gap-2 ${activeStep.buttonLayout === 'full'
-                              ? 'flex-col w-full'
-                              : activeStep.buttonLayout === 'center'
-                                ? 'justify-center'
-                                : activeStep.buttonLayout === 'left'
-                                  ? 'justify-start'
-                                  : 'justify-end'
-                            }`}
+                          className={`mt-3 pt-2 border-t ${stepCtaDividerClass(cardStyle)} flex items-center gap-2 ${stepCtaRowClass(activeStep.buttonLayout)}`}
                         >
                           {activeStep.showBackButton && (
                             <span
@@ -3050,24 +3100,24 @@ export const StudioEditor: React.FC = () => {
                       }}
                     >
                       <h3
-                        className={`font-extrabold text-lg md:text-xl tracking-tight ${
+                        className={`${stepTitleSizeClass(activeStep.titleSize, 'modal')} tracking-tight ${
                           cardStyle === 'dark' ? 'text-white' : 'text-slate-900'
-                        }`}
+                        } ${stepTextAlignClass(activeStep.textAlign)}`}
                       >
                         {activeStep.title}
                       </h3>
 
-                      <p
-                        className={`text-xs md:text-sm mt-2.5 leading-relaxed ${
+                      <div
+                        className={`mt-2.5 ${stepDescriptionSizeClass(activeStep.descriptionSize, 'modal')} ${
                           cardStyle === 'dark' ? 'text-slate-300' : 'text-slate-600'
-                        }`}
-                      >
-                        {activeStep.description}
-                      </p>
+                        } ${stepTextAlignClass(activeStep.textAlign)} ${STEP_DESC_MD_CLASS}`}
+                        style={{ ['--step-mark-bg' as string]: `${themeColor}33` }}
+                        dangerouslySetInnerHTML={{ __html: renderStepMarkdown(activeStep.description || '') }}
+                      />
 
                       {/* Custom Action Button Preview in Modal */}
                       {activeStep.actions && activeStep.actions.length > 0 ? (
-                        <div className="mt-6 flex flex-wrap gap-2 justify-center">
+                        <div className={`mt-6 flex flex-wrap gap-2 ${stepCtaRowClass(activeStep.buttonLayout || 'center')}`}>
                           {activeStep.actions.map((act) => (
                             <span
                               key={act.id}
@@ -3083,7 +3133,7 @@ export const StudioEditor: React.FC = () => {
                                   : 'text-white shadow-md'
                               }`}
                               style={{
-                                background: act.style === 'primary' ? themeColor : undefined
+                                background: act.style === 'primary' || !act.style ? themeColor : undefined
                               }}
                             >
                               {act.label}
@@ -3091,7 +3141,7 @@ export const StudioEditor: React.FC = () => {
                           ))}
                         </div>
                       ) : (
-                        <div className="mt-6 flex items-center justify-center gap-3">
+                        <div className={`mt-6 flex items-center gap-3 ${stepCtaRowClass(activeStep.buttonLayout || 'center')}`}>
                           {activeStep.showBackButton && (
                             <span
                               className={`px-4 py-2 rounded-xl text-xs font-bold border ${
@@ -3453,26 +3503,45 @@ export const StudioEditor: React.FC = () => {
                     </div>
                   )}
 
-                  {/* 2. Step Title & Description with Text Alignment */}
+                  {/* 2. Step Title & Description with size + Markdown formatting */}
                   <div className="space-y-3">
                     <div>
-                      <div className="flex items-center justify-between mb-1">
+                      <div className="flex items-center justify-between mb-1 gap-2">
                         <label className="block font-bold text-slate-700 uppercase tracking-wider text-[11px]">
                           Title
                         </label>
-                        <div className="flex items-center gap-1 bg-slate-100 rounded-md p-0.5 border border-slate-200">
-                          {(['left', 'center', 'right'] as const).map((align) => (
-                            <button
-                              key={align}
-                              onClick={() => handleUpdateActiveStep({ textAlign: align })}
-                              className={`px-1.5 py-0.5 rounded text-[10px] capitalize font-bold transition-colors cursor-pointer ${(activeStep.textAlign || 'left') === align
-                                  ? 'bg-[#0c3c60] text-white shadow-2xs'
-                                  : 'text-slate-500 hover:text-slate-800'
-                                }`}
-                            >
-                              {align}
-                            </button>
-                          ))}
+                        <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-0.5 bg-slate-100 rounded-md p-0.5 border border-slate-200">
+                            {STEP_TEXT_SIZES.map((sz) => (
+                              <button
+                                key={sz.id}
+                                type="button"
+                                onClick={() => handleUpdateActiveStep({ titleSize: sz.id })}
+                                className={`min-w-[22px] px-1.5 py-0.5 rounded text-[10px] font-bold transition-colors cursor-pointer ${(activeStep.titleSize || 'md') === sz.id
+                                    ? 'bg-[#0c3c60] text-white shadow-2xs'
+                                    : 'text-slate-500 hover:text-slate-800'
+                                  }`}
+                                title={`Title size ${sz.label}`}
+                              >
+                                {sz.label}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="flex items-center gap-0.5 bg-slate-100 rounded-md p-0.5 border border-slate-200">
+                            {(['left', 'center', 'right'] as const).map((align) => (
+                              <button
+                                key={align}
+                                type="button"
+                                onClick={() => handleUpdateActiveStep({ textAlign: align })}
+                                className={`px-1.5 py-0.5 rounded text-[10px] capitalize font-bold transition-colors cursor-pointer ${(activeStep.textAlign || 'left') === align
+                                    ? 'bg-[#0c3c60] text-white shadow-2xs'
+                                    : 'text-slate-500 hover:text-slate-800'
+                                  }`}
+                              >
+                                {align}
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       </div>
                       <input
@@ -3484,15 +3553,60 @@ export const StudioEditor: React.FC = () => {
                     </div>
 
                     <div>
-                      <label className="block font-bold text-slate-700 uppercase tracking-wider mb-1 text-[11px]">
-                        Description
-                      </label>
+                      <div className="flex items-center justify-between mb-1 gap-2">
+                        <label className="block font-bold text-slate-700 uppercase tracking-wider text-[11px]">
+                          Description
+                        </label>
+                        <div className="flex items-center gap-0.5 bg-slate-100 rounded-md p-0.5 border border-slate-200">
+                          {STEP_TEXT_SIZES.map((sz) => (
+                            <button
+                              key={sz.id}
+                              type="button"
+                              onClick={() => handleUpdateActiveStep({ descriptionSize: sz.id })}
+                              className={`min-w-[22px] px-1.5 py-0.5 rounded text-[10px] font-bold transition-colors cursor-pointer ${(activeStep.descriptionSize || 'md') === sz.id
+                                  ? 'bg-[#0c3c60] text-white shadow-2xs'
+                                  : 'text-slate-500 hover:text-slate-800'
+                                }`}
+                              title={`Description size ${sz.label}`}
+                            >
+                              {sz.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1 mb-1.5">
+                        {(
+                          [
+                            { id: 'bold' as const, label: 'B', title: 'Bold', className: 'font-extrabold' },
+                            { id: 'italic' as const, label: 'I', title: 'Italic', className: 'italic' },
+                            { id: 'highlight' as const, label: 'HL', title: 'Highlight', className: 'font-bold' },
+                            { id: 'ul' as const, label: '• List', title: 'Bullet list', className: '' },
+                            { id: 'ol' as const, label: '1. List', title: 'Numbered list', className: '' }
+                          ]
+                        ).map((btn) => (
+                          <button
+                            key={btn.id}
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => applyDescriptionMarkdown(btn.id)}
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer ${btn.className}`}
+                            title={btn.title}
+                          >
+                            {btn.label}
+                          </button>
+                        ))}
+                      </div>
                       <textarea
-                        rows={3}
+                        ref={descriptionTextareaRef}
+                        rows={4}
                         value={activeStep.description}
                         onChange={(e) => handleUpdateActiveStep({ description: e.target.value })}
+                        placeholder="Explain the step. Use the toolbar for **bold**, lists, and highlight."
                         className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600 resize-none leading-relaxed"
                       />
+                      <p className="mt-1 text-[10px] text-slate-400">
+                        Markdown source. Canvas and player show the formatted result.
+                      </p>
                     </div>
                   </div>
 
@@ -3507,7 +3621,7 @@ export const StudioEditor: React.FC = () => {
                           <button
                             key={p}
                             onClick={() => handleUpdateActiveStep({ placement: p })}
-                            className={`py-1.5 rounded-lg capitalize transition-colors cursor-pointer ${activeStep.placement === p
+                            className={`py-1.5 rounded-lg capitalize transition-colors cursor-pointer ${(activeStep.placement || 'bottom') === p
                                 ? 'bg-[#0c3c60] text-white shadow-2xs'
                                 : 'text-slate-600 hover:bg-white'
                               }`}
@@ -3608,11 +3722,11 @@ export const StudioEditor: React.FC = () => {
                           className="w-7 h-7 rounded-full border-2 transition-transform hover:scale-110 flex items-center justify-center cursor-pointer shadow-xs"
                           style={{
                             backgroundColor: col.hex,
-                            borderColor: activeStep.themeColor === col.hex ? '#ffffff' : 'transparent'
+                            borderColor: (activeStep.themeColor || '#0c3c60') === col.hex ? '#ffffff' : 'transparent'
                           }}
                           title={col.name}
                         >
-                          {activeStep.themeColor === col.hex && <Check className="w-3.5 h-3.5 text-white" />}
+                          {(activeStep.themeColor || '#0c3c60') === col.hex && <Check className="w-3.5 h-3.5 text-white" />}
                         </button>
                       ))}
                     </div>
@@ -3751,6 +3865,16 @@ export const StudioEditor: React.FC = () => {
                                 ]}
                                 buttonClassName="px-2 py-1 text-[11px] rounded-lg"
                               />
+                              <CustomSelect
+                                value={act.style || 'primary'}
+                                onChange={(val) => handleUpdateActionButton(actIdx, { style: val as any })}
+                                options={[
+                                  { value: 'primary', label: 'Primary' },
+                                  { value: 'secondary', label: 'Secondary' },
+                                  { value: 'outline', label: 'Outline' }
+                                ]}
+                                buttonClassName="px-2 py-1 text-[11px] rounded-lg"
+                              />
 
                               {act.actionType === 'jumpToStep' ? (
                                 <CustomSelect
@@ -3795,7 +3919,7 @@ export const StudioEditor: React.FC = () => {
                           <span className="font-semibold text-slate-600 text-[11px]">Show Back Button</span>
                           <input
                             type="checkbox"
-                            checked={Boolean(activeStep.showBackButton)}
+                            checked={activeStep.showBackButton !== false}
                             onChange={(e) => handleUpdateActiveStep({ showBackButton: e.target.checked })}
                             className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                           />

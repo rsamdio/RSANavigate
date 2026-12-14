@@ -48,46 +48,86 @@ import {
 const LOCAL_STORAGE_DEMOS_KEY = 'serverless_tour_demos_db';
 const LOCAL_STORAGE_STEPS_KEY = 'serverless_tour_steps_db';
 const LOCAL_STORAGE_SNAPSHOTS_KEY = 'serverless_tour_snapshots_db';
+/** Persisted denylist so deleted guides cannot be resurrected after re-login / new tabs. */
 const DELETED_DEMOS_KEY = 'navigate_deleted_demos_tombstones';
+/** Legacy session-only key (migrated into localStorage on read). */
+const DELETED_DEMOS_SESSION_KEY = 'navigate_deleted_demos_tombstones';
+
+type DeletedTombstoneMap = Record<string, number>;
+
+function readDeletedTombstones(): DeletedTombstoneMap {
+  const map: DeletedTombstoneMap = {};
+  try {
+    const raw = localStorage.getItem(DELETED_DEMOS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const id of parsed) {
+          if (typeof id === 'string' && id) map[id] = Date.now();
+        }
+      } else if (parsed && typeof parsed === 'object') {
+        for (const [id, ts] of Object.entries(parsed)) {
+          if (id) map[id] = typeof ts === 'number' ? ts : Date.now();
+        }
+      }
+    }
+  } catch {}
+  // Migrate any leftover session tombstones into durable storage
+  try {
+    const sessionRaw = sessionStorage.getItem(DELETED_DEMOS_SESSION_KEY);
+    if (sessionRaw) {
+      const list: string[] = JSON.parse(sessionRaw);
+      let changed = false;
+      for (const id of list) {
+        if (id && !map[id]) {
+          map[id] = Date.now();
+          changed = true;
+        }
+      }
+      if (changed) writeDeletedTombstones(map);
+      sessionStorage.removeItem(DELETED_DEMOS_SESSION_KEY);
+    }
+  } catch {}
+  return map;
+}
+
+function writeDeletedTombstones(map: DeletedTombstoneMap): void {
+  try {
+    localStorage.setItem(DELETED_DEMOS_KEY, JSON.stringify(map));
+  } catch {}
+}
 
 /**
- * Check if a demo ID has been deleted in the current session (tombstone guard)
+ * Check if a demo ID was deleted (durable tombstone; survives re-login).
  */
 export function isDemoDeleted(demoId: string): boolean {
   if (!demoId) return false;
   try {
-    const raw = sessionStorage.getItem(DELETED_DEMOS_KEY);
-    if (!raw) return false;
-    const list: string[] = JSON.parse(raw);
-    return list.includes(demoId);
+    return Boolean(readDeletedTombstones()[demoId]);
   } catch {
     return false;
   }
 }
 
 /**
- * Record a demo ID in session tombstones to prevent resurrecting from delayed network/cache snapshots
+ * Record a durable tombstone so delayed Firestore/local merges cannot resurrect the guide.
  */
 export function markDemoDeleted(demoId: string): void {
   if (!demoId) return;
   try {
-    const raw = sessionStorage.getItem(DELETED_DEMOS_KEY);
-    const list: string[] = raw ? JSON.parse(raw) : [];
-    if (!list.includes(demoId)) {
-      list.push(demoId);
-      sessionStorage.setItem(DELETED_DEMOS_KEY, JSON.stringify(list));
-    }
+    const map = readDeletedTombstones();
+    map[demoId] = Date.now();
+    writeDeletedTombstones(map);
   } catch {}
 }
 
 function clearDemoDeletedTombstone(demoId: string): void {
   if (!demoId) return;
   try {
-    const raw = sessionStorage.getItem(DELETED_DEMOS_KEY);
-    if (!raw) return;
-    const list: string[] = JSON.parse(raw);
-    const next = list.filter((id) => id !== demoId);
-    sessionStorage.setItem(DELETED_DEMOS_KEY, JSON.stringify(next));
+    const map = readDeletedTombstones();
+    if (!(demoId in map)) return;
+    delete map[demoId];
+    writeDeletedTombstones(map);
   } catch {}
 }
 
@@ -227,35 +267,9 @@ export function subscribeDemos(
           }
           const exists = combined.some((d) => d.id === localDemo.id || (d.slug && d.slug === localDemo.slug));
           if (!exists) {
+            // Show local-only drafts in the dashboard, but NEVER auto-upload them to Firestore.
+            // Auto setDoc here raced with deleteTourAssets and resurrected deleted guides.
             combined.push(localDemo);
-
-            // Auto-sync only own local drafts to Firestore
-            if (db && isFirebaseConfigured() && auth?.currentUser && authorId) {
-              const resolvedAuthor =
-                localDemo.authorId === 'local_creator' || !localDemo.authorId
-                  ? authorId
-                  : localDemo.authorId;
-              if (resolvedAuthor !== authorId && !isSuperAdmin) continue;
-
-              const cleanDemo = {
-                ...localDemo,
-                authorId: resolvedAuthor
-              };
-              setDoc(doc(db, 'demos', localDemo.id), cleanDemo, { merge: true }).catch(() => {});
-
-              const stepsRaw = localStorage.getItem(LOCAL_STORAGE_STEPS_KEY);
-              if (stepsRaw) {
-                try {
-                  const stepsMap: Record<string, StepDocument[]> = JSON.parse(stepsRaw);
-                  const localSteps = stepsMap[localDemo.id];
-                  if (localSteps && localSteps.length > 0) {
-                    for (const st of localSteps) {
-                      setDoc(doc(db, 'demos', localDemo.id, 'steps', st.id), st, { merge: true }).catch(() => {});
-                    }
-                  }
-                } catch {}
-              }
-            }
           }
         }
       } catch {}
@@ -513,9 +527,13 @@ export async function updateDemo(demoId: string, updates: Partial<DemoDocument>)
  * Delete a demo and all its steps
  */
 export async function deleteDemo(demoId: string): Promise<void> {
-  // Invoke Cloud Function FIRST while the Firestore demo doc still exists.
+  // Tombstone immediately so onSnapshot + mergeLocalDemos cannot re-upload a local
+  // copy while deleteTourAssets is still in flight (classic localhost resurrection race).
+  markDemoDeleted(demoId);
+
+  // Invoke Cloud Function while the Firestore demo doc still exists.
   // deleteTourAssets asserts ownership, wipes R2 + Storage + Firestore + catalog.
-  // Fail closed: never tombstone / wipe local state if Edge wipe did not confirm.
+  // Fail closed: clear tombstone and keep local state if Edge wipe did not confirm.
   if (isFirebaseConfigured()) {
     let cloudFunctionSucceeded = false;
     try {
@@ -560,9 +578,6 @@ export async function deleteDemo(demoId: string): Promise<void> {
     } catch (e) {}
     deleteDemoFromFirebaseStorage(demoId).catch(console.warn);
   }
-
-  // Tombstone only after Edge/Firestore wipe confirmed (or local-only cleanup path)
-  markDemoDeleted(demoId);
 
   // Purge IndexedDB drafts & snapshots
   try {
@@ -1383,6 +1398,8 @@ export async function publishDemo(
     showBackButton: step.showBackButton,
     backButtonText: step.backButtonText,
     textAlign: step.textAlign,
+    titleSize: step.titleSize,
+    descriptionSize: step.descriptionSize,
     actions: step.actions,
     inputAction: step.inputAction,
     domModifications: step.domModifications,
@@ -1589,6 +1606,8 @@ function buildManifestFromDemoAndSteps(demo: DemoDocument, steps: StepDocument[]
       showBackButton: s.showBackButton,
       backButtonText: s.backButtonText,
       textAlign: s.textAlign,
+      titleSize: s.titleSize,
+      descriptionSize: s.descriptionSize,
       actions: s.actions,
       inputAction: s.inputAction,
       domModifications: s.domModifications,

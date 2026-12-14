@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import {
-  ChevronLeft,
   ChevronRight,
   RotateCcw,
   Maximize,
@@ -38,10 +37,21 @@ import {
   computeCardEdgePoint,
   ObstacleRect,
   findElementInSnapshot,
-  simulateTypingInElement
+  simulateTypingInElement,
+  renderStepMarkdown
 } from '@serverless-tour/common';
 import { loadPublicTourManifest, getDOMSnapshot, createDefaultBlankSnapshot } from '../../services/publicTourService';
 import { updatePageMetadata, resetToDefaultMetadata } from '../../utils/seo';
+import {
+  stepCtaDividerClass,
+  stepCtaRowClass,
+  stepDescriptionSizeClass,
+  stepTextAlignClass,
+  stepTitleSizeClass
+} from '../../utils/stepChrome';
+
+const STEP_DESC_MD_CLASS =
+  '[&_p]:mb-1.5 [&_p:last-child]:mb-0 [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-4 [&_ol]:pl-4 [&_ul]:text-left [&_ol]:text-left [&_li]:my-0.5 [&_mark]:px-0.5 [&_mark]:rounded-sm [&_mark]:bg-[var(--step-mark-bg)]';
 
 interface LiveTargetRect {
   top: number;
@@ -704,7 +714,11 @@ export const PublicTourPlayer: React.FC = () => {
     globalDefaults?.beaconConfig?.style ||
     'pulse';
 
-  const themeColor = activeStep?.themeColor || globalDefaults?.themeColor || '#0c3c60';
+  const themeColor =
+    activeStep?.themeColor ||
+    globalDefaults?.themeColor ||
+    manifest?.theme?.primaryColor ||
+    '#0c3c60';
 
   const cardStyle =
     activeStep?.cardStyle ||
@@ -1123,35 +1137,23 @@ export const PublicTourPlayer: React.FC = () => {
                 </div>
 
                 <h3
-                  className={`font-bold text-base tracking-tight leading-snug ${
+                  className={`${stepTitleSizeClass(activeStep.titleSize, 'tooltip')} tracking-tight leading-snug ${
                     cardStyle === 'dark' ? 'text-white' : 'text-slate-900'
-                  } ${
-                    activeStep.textAlign === 'center'
-                      ? 'text-center'
-                      : activeStep.textAlign === 'right'
-                      ? 'text-right'
-                      : 'text-left'
-                  }`}
+                  } ${stepTextAlignClass(activeStep.textAlign)}`}
                 >
                   {activeStep.title}
                 </h3>
-                <p
-                  className={`text-xs mt-2 leading-relaxed ${
+                <div
+                  className={`mt-2 ${stepDescriptionSizeClass(activeStep.descriptionSize, 'tooltip')} ${
                     cardStyle === 'dark' ? 'text-slate-300' : 'text-slate-600'
-                  } ${
-                    activeStep.textAlign === 'center'
-                      ? 'text-center'
-                      : activeStep.textAlign === 'right'
-                      ? 'text-right'
-                      : 'text-left'
-                  }`}
-                >
-                  {activeStep.description}
-                </p>
+                  } ${stepTextAlignClass(activeStep.textAlign)} ${STEP_DESC_MD_CLASS}`}
+                  style={{ ['--step-mark-bg' as string]: `${themeColor}33` }}
+                  dangerouslySetInnerHTML={{ __html: renderStepMarkdown(activeStep.description || '') }}
+                />
 
                 {/* Custom Multi-Action Buttons / Branching */}
                 {activeStep.actions && activeStep.actions.length > 0 ? (
-                  <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap gap-2 justify-end">
+                  <div className={`mt-4 pt-3 border-t ${stepCtaDividerClass(cardStyle)} flex flex-wrap gap-2 ${stepCtaRowClass(activeStep.buttonLayout)}`}>
                     {activeStep.actions.map((act) => (
                       <button
                         key={act.id}
@@ -1164,7 +1166,7 @@ export const PublicTourPlayer: React.FC = () => {
                             : 'text-white shadow-sm'
                         }`}
                         style={{
-                          background: act.style === 'primary' ? themeColor : undefined
+                          background: act.style === 'primary' || !act.style ? themeColor : undefined
                         }}
                       >
                         <span>{act.label}</span>
@@ -1176,19 +1178,11 @@ export const PublicTourPlayer: React.FC = () => {
                       </button>
                     ))}
                   </div>
-                ) : manifest.showStepProgress === false ? (
+                ) : (
                   <div
-                    className={`mt-4 pt-3 border-t border-slate-100 flex items-center gap-2 ${
-                      activeStep.buttonLayout === 'full'
-                        ? 'flex-col w-full'
-                        : activeStep.buttonLayout === 'center'
-                        ? 'justify-center'
-                        : activeStep.buttonLayout === 'left'
-                        ? 'justify-start'
-                        : 'justify-between'
-                    }`}
+                    className={`mt-4 pt-3 border-t ${stepCtaDividerClass(cardStyle)} flex items-center gap-2 ${stepCtaRowClass(activeStep.buttonLayout)}`}
                   >
-                    {activeStep.showBackButton && (
+                    {activeStep.showBackButton !== false && currentStepIndex > 0 && (
                       <button
                         onClick={handlePrevStep}
                         className={`px-3 py-1.5 rounded-xl text-slate-500 hover:text-slate-800 text-[11px] font-bold border border-slate-200 bg-slate-50 cursor-pointer transition-colors ${
@@ -1209,7 +1203,7 @@ export const PublicTourPlayer: React.FC = () => {
                       <ChevronRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                ) : null}
+                )}
               </div>
             </div>
             </>
@@ -1237,23 +1231,23 @@ export const PublicTourPlayer: React.FC = () => {
             {/* Step counter removed from modal mode */}
 
             <h2
-              className={`text-2xl font-extrabold tracking-tight ${
+              className={`${stepTitleSizeClass(activeStep.titleSize, 'modal')} tracking-tight ${
                 cardStyle === 'dark' ? 'text-white' : 'text-slate-900'
-              }`}
+              } ${stepTextAlignClass(activeStep.textAlign)}`}
             >
               {activeStep.title}
             </h2>
-            <p
-              className={`text-sm mt-3 leading-relaxed ${
+            <div
+              className={`mt-3 ${stepDescriptionSizeClass(activeStep.descriptionSize, 'modal')} ${
                 cardStyle === 'dark' ? 'text-slate-300' : 'text-slate-600'
-              }`}
-            >
-              {activeStep.description}
-            </p>
+              } ${stepTextAlignClass(activeStep.textAlign)} ${STEP_DESC_MD_CLASS}`}
+              style={{ ['--step-mark-bg' as string]: `${themeColor}33` }}
+              dangerouslySetInnerHTML={{ __html: renderStepMarkdown(activeStep.description || '') }}
+            />
 
             {/* Custom Multi-Action Buttons for Modal */}
             {activeStep.actions && activeStep.actions.length > 0 ? (
-              <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+              <div className={`mt-8 flex flex-wrap items-center gap-3 ${stepCtaRowClass(activeStep.buttonLayout || 'center')}`}>
                 {activeStep.actions.map((act) => (
                   <button
                     key={act.id}
@@ -1270,7 +1264,7 @@ export const PublicTourPlayer: React.FC = () => {
                         : 'text-white shadow-lg shadow-blue-900/20'
                     }`}
                     style={{
-                      background: act.style === 'primary' ? themeColor : undefined
+                      background: act.style === 'primary' || !act.style ? themeColor : undefined
                     }}
                   >
                     <span>{act.label}</span>
@@ -1279,22 +1273,26 @@ export const PublicTourPlayer: React.FC = () => {
                 ))}
               </div>
             ) : (
-              <div className="mt-8 flex items-center justify-center gap-3">
-                {activeStep.showBackButton && currentStepIndex > 0 && (
+              <div className={`mt-8 flex items-center gap-3 ${stepCtaRowClass(activeStep.buttonLayout || 'center')}`}>
+                {activeStep.showBackButton !== false && currentStepIndex > 0 && (
                   <button
                     onClick={handlePrevStep}
                     className={`px-5 py-2.5 rounded-xl text-xs font-bold transition-colors cursor-pointer border ${
+                      activeStep.buttonLayout === 'full' ? 'w-full' : ''
+                    } ${
                       cardStyle === 'dark'
                         ? 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
                         : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
                     }`}
                   >
-                    Previous
+                    {activeStep.backButtonText || 'Previous'}
                   </button>
                 )}
                 <button
                   onClick={handleNextStep}
-                  className="px-6 py-2.5 rounded-xl text-white text-xs font-bold shadow-lg shadow-blue-900/20 transition-all flex items-center gap-2 cursor-pointer hover:scale-105"
+                  className={`px-6 py-2.5 rounded-xl text-white text-xs font-bold shadow-lg shadow-blue-900/20 transition-all flex items-center justify-center gap-2 cursor-pointer hover:scale-105 ${
+                    activeStep.buttonLayout === 'full' ? 'w-full' : ''
+                  }`}
                   style={{ background: themeColor }}
                 >
                   <span>{activeStep.buttonText || (currentStepIndex === manifest.totalSteps - 1 ? 'Finish Guide' : 'Continue Walkthrough')}</span>
@@ -1378,15 +1376,6 @@ export const PublicTourPlayer: React.FC = () => {
       {manifest.showStepProgress !== false && (
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 pointer-events-auto">
         <div className="bg-white/95 backdrop-blur-md border border-slate-200/90 rounded-full px-5 py-2.5 shadow-2xl shadow-slate-900/15 flex items-center gap-4">
-          <button
-            disabled={currentStepIndex === 0}
-            onClick={handlePrevStep}
-            className="px-3 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200 disabled:opacity-25 text-slate-700 hover:text-slate-900 text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
-          >
-            <ChevronLeft className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Prev</span>
-          </button>
-
           {/* Progress Indicator — adapts to compact counter when steps > 12 to prevent overflow */}
           {manifest.steps.length <= 12 ? (
             <div className="flex items-center gap-1.5">
@@ -1426,14 +1415,6 @@ export const PublicTourPlayer: React.FC = () => {
           <span className="text-[11px] font-mono font-bold text-slate-500">
             {Math.round(((currentStepIndex + 1) / manifest.totalSteps) * 100)}%
           </span>
-
-          <button
-            onClick={handleNextStep}
-            className="px-4 py-1.5 rounded-full bg-[#0c3c60] hover:bg-[#092b45] text-white text-xs font-bold flex items-center gap-1 shadow-md shadow-blue-900/20 transition-all cursor-pointer hover:scale-105"
-          >
-            <span>{currentStepIndex === manifest.totalSteps - 1 ? 'Finish' : 'Next'}</span>
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
         </div>
       </div>
       )}

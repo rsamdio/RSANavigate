@@ -3,6 +3,8 @@ export type HotspotTriggerType = 'click' | 'hover' | 'next' | 'timer';
 export type StepElementType = 'tooltip' | 'beacon' | 'spotlight' | 'modal';
 export type FocusBackdropType = 'none' | 'dim' | 'blur';
 export type TargetHighlightType = 'none' | 'solid' | 'bubble' | 'ring' | 'dashed' | 'glow';
+/** Callout title / description size presets (missing → md). */
+export type StepTextSize = 'sm' | 'md' | 'lg';
 
 export interface TargetCoordinates {
   x: number;
@@ -135,6 +137,8 @@ export interface StepDocument {
   showBackButton?: boolean;
   backButtonText?: string;
   textAlign?: 'left' | 'center' | 'right';
+  titleSize?: StepTextSize;
+  descriptionSize?: StepTextSize;
   showTooltipArrow?: boolean;
   actions?: StepAction[];
   inputAction?: InputAction;
@@ -169,6 +173,8 @@ export interface StepManifest {
   showBackButton?: boolean;
   backButtonText?: string;
   textAlign?: 'left' | 'center' | 'right';
+  titleSize?: StepTextSize;
+  descriptionSize?: StepTextSize;
   actions?: StepAction[];
   inputAction?: InputAction;
   domModifications?: DOMModification[];
